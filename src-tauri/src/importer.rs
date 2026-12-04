@@ -190,7 +190,8 @@ async fn handle_task_result(
 ) {
     match result {
         Ok((path, Ok(Some(prepared)))) => {
-            match store_prepared_import(db, prepared, write_serializer).await {
+            match store_prepared_import(db, prepared, write_serializer, file_issues.changed()).await
+            {
                 Ok(true) => {
                     let mut state = progress.lock().expect("import progress mutex poisoned");
                     state.imported += 1;

@@ -1,4 +1,5 @@
 use crate::db::DbPool;
+use crate::file_issue_events::FileIssuesChanged;
 use crate::fingerprint;
 use crate::library::import::import_file;
 use crate::models::FixMergedRecordingsStats;
@@ -16,6 +17,7 @@ pub async fn fix_merged_recordings(
     db: &DbPool,
     acoustid_key: Option<&str>,
     serializer: &Semaphore,
+    file_issues_changed: &FileIssuesChanged,
 ) -> Result<FixMergedRecordingsStats> {
     let mut stats = FixMergedRecordingsStats {
         recordings_checked: 0,
@@ -55,8 +57,16 @@ pub async fn fix_merged_recordings(
             continue;
         }
         stats.recordings_checked += 1;
-        if let Err(e) =
-            process_mbid_group(db, mbid, sources, acoustid_key, serializer, &mut stats).await
+        if let Err(e) = process_mbid_group(
+            db,
+            mbid,
+            sources,
+            acoustid_key,
+            serializer,
+            file_issues_changed,
+            &mut stats,
+        )
+        .await
         {
             tracing::error!(mbid = %mbid, "Failed to process MBID group during merge fixing: {e:#}");
             stats.errors.push(format!("MBID {mbid}: {e:#}"));
@@ -99,6 +109,7 @@ async fn process_mbid_group(
     sources: &[(String, String)],
     acoustid_key: Option<&str>,
     serializer: &Semaphore,
+    file_issues_changed: &FileIssuesChanged,
     stats: &mut FixMergedRecordingsStats,
 ) -> Result<()> {
     // Filter to sources whose files exist on disk.
@@ -167,7 +178,15 @@ async fn process_mbid_group(
             })?;
         drop(conn);
 
-        match import_file(db, Path::new(&file_path), acoustid_key, serializer).await {
+        match import_file(
+            db,
+            Path::new(&file_path),
+            acoustid_key,
+            serializer,
+            file_issues_changed,
+        )
+        .await
+        {
             Ok(_) => {
                 stats.sources_reimported += 1;
                 tracing::info!(path = %file_path, "Re-imported split source");

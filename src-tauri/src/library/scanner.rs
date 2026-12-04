@@ -736,9 +736,7 @@ pub fn walk_audio_files(
         .follow_links(true)
         .into_iter()
         .filter_map(|entry| match entry {
-            Ok(e) if e.file_type().is_file() && is_audio_file(e.path()) => {
-                Some(Ok(e.into_path()))
-            }
+            Ok(e) if e.file_type().is_file() && is_audio_file(e.path()) => Some(Ok(e.into_path())),
             Ok(_) => None,
             Err(error) => Some(Err(error)),
         })

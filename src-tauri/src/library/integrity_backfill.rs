@@ -7,6 +7,7 @@
 use super::import::{integrity_columns, set_io_priority_idle};
 use crate::audio_probe::{scan_audio, AudioScan};
 use crate::db::DbPool;
+use crate::file_issue_events::FileIssuesChanged;
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -67,9 +68,11 @@ async fn scan_at_idle_priority(path: PathBuf) -> Result<AudioScan> {
 
 /// Record a verdict. Only touches `corruption` and `integrity_checked_at`, and only while the
 /// row is still unchecked, so a concurrent import/rescan that already recorded a verdict wins.
+/// Marks `file_issues_changed` when it stores a corruption (an unchecked row has none).
 async fn record_verdict(
     db: &DbPool,
     serializer: &Semaphore,
+    file_issues_changed: &FileIssuesChanged,
     file: &PendingFile,
     scan: &AudioScan,
 ) -> Result<()> {
@@ -84,7 +87,7 @@ async fn record_verdict(
             file.path.display()
         ))
         .await?;
-    sqlx::query!(
+    let result = sqlx::query!(
         "UPDATE source
          SET corruption = ?, integrity_checked_at = datetime('now')
          WHERE id = ? AND integrity_checked_at IS NULL",
@@ -99,6 +102,9 @@ async fn record_verdict(
             file.path.display()
         )
     })?;
+    if result.rows_affected() > 0 && corruption.is_some() {
+        file_issues_changed.mark();
+    }
     Ok(())
 }
 
@@ -117,6 +123,7 @@ pub struct BackfillProgress {
 pub async fn run_backfill(
     db: &DbPool,
     serializer: &Semaphore,
+    file_issues_changed: &FileIssuesChanged,
     on_progress: impl Fn(BackfillProgress),
 ) -> Result<BackfillSummary> {
     let started = Instant::now();
@@ -136,28 +143,30 @@ pub async fn run_backfill(
     let mut summary = BackfillSummary::default();
     for (index, file) in files.iter().enumerate() {
         match scan_at_idle_priority(file.path.clone()).await {
-            Ok(scan) => match record_verdict(db, serializer, file, &scan).await {
-                Ok(()) => {
-                    summary.checked += 1;
-                    if let Some(description) = scan.integrity.description() {
-                        summary.damaged += 1;
+            Ok(scan) => {
+                match record_verdict(db, serializer, file_issues_changed, file, &scan).await {
+                    Ok(()) => {
+                        summary.checked += 1;
+                        if let Some(description) = scan.integrity.description() {
+                            summary.damaged += 1;
+                            tracing::warn!(
+                                path = %file.path.display(),
+                                source_id = %file.source_id,
+                                %description,
+                                "Integrity backfill: damaged audio found"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        summary.failed += 1;
                         tracing::warn!(
                             path = %file.path.display(),
                             source_id = %file.source_id,
-                            %description,
-                            "Integrity backfill: damaged audio found"
+                            "Integrity backfill: could not store verdict: {e:#}"
                         );
                     }
                 }
-                Err(e) => {
-                    summary.failed += 1;
-                    tracing::warn!(
-                        path = %file.path.display(),
-                        source_id = %file.source_id,
-                        "Integrity backfill: could not store verdict: {e:#}"
-                    );
-                }
-            },
+            }
             Err(e) => {
                 summary.failed += 1;
                 tracing::warn!(
@@ -245,7 +254,9 @@ mod tests {
         let (_tmp, db, serializer) = setup().await;
         insert_source(&db, "a", std::path::Path::new(FIXTURE), false).await;
 
-        let summary = run_backfill(&db, &serializer, |_| {}).await.unwrap();
+        let summary = run_backfill(&db, &serializer, &FileIssuesChanged::default(), |_| {})
+            .await
+            .unwrap();
 
         assert_eq!(summary.checked, 1);
         assert_eq!(summary.damaged, 0);
@@ -265,7 +276,9 @@ mod tests {
         std::fs::write(&damaged, bytes).unwrap();
         insert_source(&db, "d", &damaged, false).await;
 
-        let summary = run_backfill(&db, &serializer, |_| {}).await.unwrap();
+        let summary = run_backfill(&db, &serializer, &FileIssuesChanged::default(), |_| {})
+            .await
+            .unwrap();
 
         assert_eq!(summary.damaged, 1);
         let (checked, corruption) = state_of(&db, "d").await;
@@ -279,7 +292,9 @@ mod tests {
         // The path does not exist: if the row were processed it would count as a failure.
         insert_source(&db, "c", &tmp.path().join("gone.mp3"), true).await;
 
-        let summary = run_backfill(&db, &serializer, |_| {}).await.unwrap();
+        let summary = run_backfill(&db, &serializer, &FileIssuesChanged::default(), |_| {})
+            .await
+            .unwrap();
 
         assert_eq!(summary.checked + summary.failed, 0);
         assert_eq!(pending_files(&db).await.unwrap().len(), 0);
@@ -291,7 +306,9 @@ mod tests {
         insert_source(&db, "m", &tmp.path().join("gone.mp3"), false).await;
         insert_source(&db, "ok", std::path::Path::new(FIXTURE), false).await;
 
-        let summary = run_backfill(&db, &serializer, |_| {}).await.unwrap();
+        let summary = run_backfill(&db, &serializer, &FileIssuesChanged::default(), |_| {})
+            .await
+            .unwrap();
 
         assert_eq!((summary.checked, summary.failed), (1, 1));
         assert_eq!(state_of(&db, "m").await, (false, None));

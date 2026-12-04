@@ -83,9 +83,12 @@ dbus = "0.9"
 x11rb = { version = "0.13", features = ["dpms"] }
 rtrb = "0.3"
 trash = "5.3"
+notify = { version = "8", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
+# Paused clock for timing tests (`#[tokio::test(start_paused = true)]`).
+tokio = { version = "1", features = ["test-util"] }
 
 # Keep target/ small: line tables give usable backtraces; dependencies get no debug info.
 [profile.dev]

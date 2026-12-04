@@ -210,14 +210,24 @@ pub struct CatalogReloaded {
     pub generation: u64,
 }
 
-/// Announces reloads to the frontend as `catalog-reloaded` events.
+/// Announces reloads to the frontend as `catalog-reloaded` events, and marks
+/// `file_issues_changed`: an announced reload follows a write that can change
+/// catalog-derived tag issues, recording ids, or the DB-backed issues (e.g. a
+/// source deleted, merged, or relinked).
 pub struct TauriReloadNotifier {
     app: tauri::AppHandle,
+    file_issues_changed: crate::file_issue_events::FileIssuesChanged,
 }
 
 impl TauriReloadNotifier {
-    pub fn new(app: tauri::AppHandle) -> Self {
-        Self { app }
+    pub fn new(
+        app: tauri::AppHandle,
+        file_issues_changed: crate::file_issue_events::FileIssuesChanged,
+    ) -> Self {
+        Self {
+            app,
+            file_issues_changed,
+        }
     }
 }
 
@@ -230,6 +240,7 @@ impl ReloadNotifier for TauriReloadNotifier {
         {
             tracing::error!(generation, "Failed to emit catalog-reloaded event: {e:#}");
         }
+        self.file_issues_changed.mark();
     }
 }
 

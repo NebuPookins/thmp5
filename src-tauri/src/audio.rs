@@ -30,8 +30,6 @@ pub const PLAYER_STATE_EVENT: &str = "player-state";
 pub const PLAYER_POSITION_EVENT: &str = "player-position";
 pub const PLAYER_TRACK_ENDED_EVENT: &str = "player-track-ended";
 pub const PLAYER_ERROR_EVENT: &str = "player-error";
-/// Emitted when the in-memory file-issue log changes so the frontend can refresh.
-pub const FILE_ISSUES_CHANGED_EVENT: &str = "file-issues-changed";
 
 const PREBUFFER_FRAMES: usize = 8_192;
 const MAX_BUFFER_FRAMES: usize = 96_000;
@@ -603,13 +601,12 @@ fn handle_command(
             let file_path = request.file_path.clone();
             let source_id = request.source_id.clone();
             if let Err(e) = start_playback(shared, ctx, app, request, 0) {
+                // Marks `file-issues-changed`, so the ⚠ indicator surfaces it without
+                // opening the File Issues panel.
                 file_issues.push_playback_error(file_path, e.to_string());
                 // An open/probe failure never reaches the decode stage, so no decoder
                 // exists to signal its own end; report it so the queue advances.
                 report_failed_start(ctx, source_id);
-                // The in-memory issue log changed; tell the frontend to refresh so
-                // the ⚠ indicator surfaces it without opening the File Issues panel.
-                let _ = app.emit(FILE_ISSUES_CHANGED_EVENT, ());
                 return Err(e);
             }
         }

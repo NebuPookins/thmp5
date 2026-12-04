@@ -1,5 +1,6 @@
 use crate::audio::PlayRequest as EnginePlayRequest;
 use crate::command_error::CommandError;
+use crate::file_issue_events::LibraryWatcher;
 use crate::file_issues::{sorted_by_rating_desc, suppress_for_missing, FileIssue, FileIssueKind};
 use crate::library::folder_rescan::{plan_folder_rescan, resolve_folder_in_root, RescanPlan};
 use crate::library::import::{
@@ -48,6 +49,22 @@ fn emit_job_update(app: &tauri::AppHandle, state: &AppState, job_type: &str) {
     );
 }
 
+/// Point the library watcher at a new music root. A failure only loses live missing-file
+/// updates, so it is logged rather than failing the command that changed the root. The
+/// request is ordered when this is called (see [`LibraryWatcher::watch`]).
+pub(crate) fn watch_music_root(
+    watcher: &LibraryWatcher,
+    root: &Path,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    let shown_root = root.display().to_string();
+    let watching = watcher.watch(root.to_path_buf());
+    async move {
+        if let Err(e) = watching.await {
+            tracing::error!(root = %shown_root, "Failed to watch the music root: {e:#}");
+        }
+    }
+}
+
 /// Rebuild the in-memory catalog from the current database state.
 /// Called after any write that changes source or user data. `announce` says
 /// whether the frontend is told to refresh (see [`Announce`]).
@@ -90,6 +107,7 @@ pub async fn import_paths(
         paths,
         state.acoustid_api_key.as_deref(),
         &state.write_serializer,
+        state.file_issues.changed(),
     )
     .await?;
     reload_catalog(&state, Announce::Frontend).await;
@@ -142,6 +160,7 @@ pub async fn complete_initial_setup(
     }
 
     set_config_value(&state.db, "music_root", root).await?;
+    watch_music_root(&state.library_watcher, path).await;
 
     let config = load_app_config(&state.db)
         .await
@@ -171,6 +190,7 @@ pub async fn fix_merged_recordings(
         &state.db,
         state.acoustid_api_key.as_deref(),
         &state.write_serializer,
+        state.file_issues.changed(),
     )
     .await?;
     reload_catalog(&state, Announce::Frontend).await;
@@ -315,6 +335,7 @@ async fn run_rescan_plan(
             Path::new(&path),
             state.acoustid_api_key.as_deref(),
             &state.write_serializer,
+            state.file_issues.changed(),
         )
         .await;
         let failure = result.err().map(|error| {
@@ -514,6 +535,7 @@ pub async fn set_music_root(
         )));
     }
     set_config_value(&state.db, "music_root", root).await?;
+    watch_music_root(&state.library_watcher, p).await;
     state.importer.spawn_scan(
         state.db.clone(),
         root.to_string(),
@@ -953,6 +975,7 @@ pub async fn set_source_file_issue(
             "Local source not found: {file_path}"
         )));
     }
+    state.file_issues.changed().mark();
     Ok(())
 }
 
@@ -969,13 +992,16 @@ pub async fn clear_source_file_issue(
         .acquire("command.clear_source_file_issue")
         .await
         .context("Failed to acquire connection")?;
-    sqlx::query!(
+    let result = sqlx::query!(
         "DELETE FROM source_file_issue WHERE source_id = (SELECT id FROM source WHERE file_path = ?)",
         file_path,
     )
     .execute(&mut *conn)
     .await
     .context("Failed to clear file issue note")?;
+    if result.rows_affected() > 0 {
+        state.file_issues.changed().mark();
+    }
     Ok(())
 }
 

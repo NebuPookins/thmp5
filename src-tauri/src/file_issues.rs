@@ -1,3 +1,4 @@
+use crate::file_issue_events::FileIssuesChanged;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -121,14 +122,38 @@ pub fn suppress_for_missing<'a>(
 
 /// Shared, in-memory log of files that have encountered problems.
 /// Cheap to clone — all clones share the same underlying list.
+/// Every change to the list marks its [`FileIssuesChanged`] signal.
 #[derive(Clone, Default)]
 pub struct FileIssueLog {
     issues: Arc<Mutex<Vec<FileIssue>>>,
+    changed: FileIssuesChanged,
 }
 
 impl FileIssueLog {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(changed: FileIssuesChanged) -> Self {
+        Self {
+            issues: Arc::default(),
+            changed,
+        }
+    }
+
+    /// The signal this log marks; also for callers that change other issue sources alongside it.
+    pub fn changed(&self) -> &FileIssuesChanged {
+        &self.changed
+    }
+
+    /// Run `f` on the list, marking the signal if it reports that it changed the list.
+    fn update(&self, f: impl FnOnce(&mut Vec<FileIssue>) -> bool) {
+        let changed = match self.issues.lock() {
+            Ok(mut issues) => f(&mut issues),
+            Err(_) => {
+                tracing::error!("File issue log mutex poisoned; dropping an update");
+                false
+            }
+        };
+        if changed {
+            self.changed.mark();
+        }
     }
 
     pub fn push_import_error(&self, file_path: impl Into<String>, message: impl Into<String>) {
@@ -174,15 +199,11 @@ impl FileIssueLog {
         let field_name = field_name.into();
         let lofty_value = lofty_value.into();
         let corrected_value = corrected_value.into();
-        if let Ok(mut issues) = self.issues.lock() {
+        self.update(|issues| {
             // Dedup: don't add if we already have a DuplicateFrame issue for
             // the same file and frame ID.
-            if issues.iter().any(|i| {
-                i.file_path == file_path
-                    && i.kind == FileIssueKind::DuplicateFrame
-                    && i.frame_id.as_deref() == Some(&frame_id)
-            }) {
-                return;
+            if has_duplicate_frame(issues, &file_path, &frame_id) {
+                return false;
             }
             issues.push(FileIssue {
                 file_path,
@@ -199,7 +220,8 @@ impl FileIssueLog {
                 corrected_value: Some(corrected_value),
                 backup_path: None,
             });
-        }
+            true
+        });
     }
 
     /// Report that the header-declared duration disagreed with the duration measured from the
@@ -210,24 +232,21 @@ impl FileIssueLog {
         header_ms: u64,
         measured_ms: u64,
     ) {
-        let file_path = file_path.into();
-        if let Ok(mut issues) = self.issues.lock() {
-            issues.push(FileIssue {
-                file_path,
-                kind: FileIssueKind::DurationMismatch,
-                message: format!(
-                    "File header claims a duration of {header_ms} ms, but the audio is \
+        self.push(FileIssue {
+            file_path: file_path.into(),
+            kind: FileIssueKind::DurationMismatch,
+            message: format!(
+                "File header claims a duration of {header_ms} ms, but the audio is \
                      {measured_ms} ms long; using {measured_ms} ms."
-                ),
-                source_id: None,
-                recording_id: None,
-                frame_id: None,
-                field_name: None,
-                lofty_value: None,
-                corrected_value: None,
-                backup_path: None,
-            });
-        }
+            ),
+            source_id: None,
+            recording_id: None,
+            frame_id: None,
+            field_name: None,
+            lofty_value: None,
+            corrected_value: None,
+            backup_path: None,
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -258,14 +277,10 @@ impl FileIssueLog {
         let file_path = file_path.into();
         let frame_id = frame_id.into();
         let field_name = field_name.into();
-        if let Ok(mut issues) = self.issues.lock() {
+        self.update(|issues| {
             // Dedup against existing DuplicateFrame issues for the same file+frame.
-            if issues.iter().any(|i| {
-                i.file_path == file_path
-                    && i.kind == FileIssueKind::DuplicateFrame
-                    && i.frame_id.as_deref() == Some(&frame_id)
-            }) {
-                return;
+            if has_duplicate_frame(issues, &file_path, &frame_id) {
+                return false;
             }
             let value_list = values
                 .iter()
@@ -291,7 +306,8 @@ impl FileIssueLog {
                 corrected_value: Some(first),
                 backup_path: None,
             });
-        }
+            true
+        });
     }
 
     /// Remove issues that don't satisfy the predicate.
@@ -299,9 +315,11 @@ impl FileIssueLog {
     where
         F: FnMut(&FileIssue) -> bool,
     {
-        if let Ok(mut issues) = self.issues.lock() {
+        self.update(|issues| {
+            let before = issues.len();
             issues.retain(f);
-        }
+            issues.len() != before
+        });
     }
 
     /// Report that a `.thmp5bak` backup file exists from a previous tag edit.
@@ -337,10 +355,19 @@ impl FileIssueLog {
     }
 
     fn push(&self, issue: FileIssue) {
-        if let Ok(mut issues) = self.issues.lock() {
+        self.update(|issues| {
             issues.push(issue);
-        }
+            true
+        });
     }
+}
+
+fn has_duplicate_frame(issues: &[FileIssue], file_path: &str, frame_id: &str) -> bool {
+    issues.iter().any(|i| {
+        i.file_path == file_path
+            && i.kind == FileIssueKind::DuplicateFrame
+            && i.frame_id.as_deref() == Some(frame_id)
+    })
 }
 
 #[cfg(test)]
@@ -348,7 +375,7 @@ mod tests {
     use super::*;
 
     fn sorted_paths(files: &[(&str, Option<f64>)]) -> Vec<String> {
-        let log = FileIssueLog::new();
+        let log = FileIssueLog::default();
         files
             .iter()
             .for_each(|(path, _)| log.push_import_error(*path, "bad"));
@@ -361,6 +388,51 @@ mod tests {
 
     fn issue(kind: FileIssueKind, path: &str) -> FileIssue {
         FileIssue::for_source(kind, path.into(), "id".into(), None, "msg".into())
+    }
+
+    /// Runs `f` on a fresh log seeded by `seed`, returning whether `f` marked the signal.
+    fn marks(seed: impl FnOnce(&FileIssueLog), f: impl FnOnce(&FileIssueLog)) -> bool {
+        let changed = FileIssuesChanged::default();
+        let log = FileIssueLog::new(changed.clone());
+        seed(&log);
+        let marks = changed.subscribe();
+        f(&log);
+        marks.has_changed().unwrap()
+    }
+
+    #[test]
+    fn every_change_to_the_log_marks_the_signal() {
+        let none = |_: &FileIssueLog| {};
+        assert!(marks(none, |log| log.push_import_error("/a", "bad")));
+        assert!(marks(none, |log| log.push_playback_error("/a", "bad")));
+        assert!(marks(none, |log| log.push_duration_mismatch("/a", 1, 2)));
+        assert!(marks(none, |log| log.push_backup_exists("/a", "/a.bak", "s")));
+        assert!(marks(none, |log| log
+            .push_duplicate_frame("/a", "TIT2", "title", "x", "y")));
+        assert!(marks(none, |log| log.push_duplicate_raw_tag(
+            "/a",
+            "TIT2",
+            "title",
+            vec!["x".into(), "y".into()]
+        )));
+        let seeded = |log: &FileIssueLog| log.push_duplicate_frame("/a", "TIT2", "title", "x", "y");
+        assert!(marks(seeded, |log| log.retain(|_| false)));
+        assert!(marks(seeded, |log| log.clear_duplicate_frames("/a")));
+    }
+
+    #[test]
+    fn operations_that_change_nothing_do_not_mark_the_signal() {
+        let seeded = |log: &FileIssueLog| log.push_duplicate_frame("/a", "TIT2", "title", "x", "y");
+        assert!(!marks(seeded, |log| log
+            .push_duplicate_frame("/a", "TIT2", "title", "x", "y")));
+        assert!(!marks(seeded, |log| log.push_duplicate_raw_tag(
+            "/a",
+            "TIT2",
+            "title",
+            vec!["x".into(), "y".into()]
+        )));
+        assert!(!marks(seeded, |log| log.retain(|_| true)));
+        assert!(!marks(seeded, |log| log.clear_duplicate_frames("/other")));
     }
 
     #[test]
@@ -412,7 +484,7 @@ mod tests {
 
     #[test]
     fn test_push_duplicate_frame_adds_issue() {
-        let log = FileIssueLog::new();
+        let log = FileIssueLog::default();
         log.push_duplicate_frame("/path/a.mp3", "TIT2", "title", "Lofty Title", "First Title");
         let issues = log.all();
         assert_eq!(issues.len(), 1);
@@ -425,7 +497,7 @@ mod tests {
 
     #[test]
     fn test_push_duplicate_frame_dedup_same_file_same_frame() {
-        let log = FileIssueLog::new();
+        let log = FileIssueLog::default();
         log.push_duplicate_frame("/path/a.mp3", "TIT2", "title", "Lofty Title", "First Title");
         log.push_duplicate_frame("/path/a.mp3", "TIT2", "title", "Lofty Title", "First Title");
         let issues = log.all();
@@ -440,7 +512,7 @@ mod tests {
 
     #[test]
     fn test_push_duplicate_frame_different_frames_same_file() {
-        let log = FileIssueLog::new();
+        let log = FileIssueLog::default();
         log.push_duplicate_frame("/path/a.mp3", "TIT2", "title", "Lofty Title", "First Title");
         log.push_duplicate_frame(
             "/path/a.mp3",
@@ -455,7 +527,7 @@ mod tests {
 
     #[test]
     fn test_retain_removes_issues_by_predicate() {
-        let log = FileIssueLog::new();
+        let log = FileIssueLog::default();
         log.push_duplicate_frame("/path/a.mp3", "TIT2", "title", "A", "B");
         log.push_duplicate_frame("/path/b.mp3", "TIT2", "title", "C", "D");
         log.retain(|issue| issue.file_path != "/path/a.mp3");
@@ -466,7 +538,7 @@ mod tests {
 
     #[test]
     fn test_retain_clears_all_duplicate_frame_issues_for_a_file() {
-        let log = FileIssueLog::new();
+        let log = FileIssueLog::default();
         log.push_duplicate_frame("/path/a.mp3", "TIT2", "title", "A", "B");
         log.push_duplicate_frame("/path/a.mp3", "TPE1", "artist", "C", "D");
         log.push_duplicate_frame("/path/b.mp3", "TIT2", "title", "E", "F");
@@ -483,7 +555,7 @@ mod tests {
 
     #[test]
     fn test_push_backup_exists() {
-        let log = FileIssueLog::new();
+        let log = FileIssueLog::default();
         log.push_backup_exists(
             "/path/song.mp3",
             "/path/song.mp3.20260522-140431.thmp5bak",
@@ -502,7 +574,7 @@ mod tests {
 
     #[test]
     fn test_clear_duplicate_frames_removes_only_that_files_duplicates() {
-        let log = FileIssueLog::new();
+        let log = FileIssueLog::default();
         log.push_duplicate_frame("/path/a.mp3", "TIT2", "title", "A", "B");
         log.push_duplicate_frame("/path/a.mp3", "TPE1", "artist", "C", "D");
         log.push_duplicate_frame("/path/b.mp3", "TIT2", "title", "E", "F");
@@ -524,7 +596,7 @@ mod tests {
 
     #[test]
     fn test_push_backup_exists_dedup() {
-        let log = FileIssueLog::new();
+        let log = FileIssueLog::default();
         log.push_backup_exists(
             "/path/song.mp3",
             "/path/song.mp3.20260522-140431.thmp5bak",

@@ -120,9 +120,9 @@ export const FileIssueList = memo(function FileIssueList({
         issueCount: issues.length,
       });
     }
-    // One-shot: revealPaths is only passed once the panel has polled fresh data
-    // (see the hasPolledSinceOpen gate in App), so a miss means the issue is
-    // genuinely absent and we stop waiting rather than pinging on every poll.
+    // One-shot: revealPaths is only passed once the panel has fetched fresh data
+    // (see the hasFetchedSinceOpen gate in App), so a miss means the issue is
+    // genuinely absent and we stop waiting rather than pinging on every refresh.
     onRevealHandled();
   }, [revealPaths, onRevealHandled, issues, keys]);
 

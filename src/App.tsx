@@ -134,8 +134,6 @@ type RecordingPage = {
   generation: number;
   rows: RecordingRow[];
 };
-// How often the open File Issues panel re-fetches the list.
-const FILE_ISSUES_POLL_MS = 5_000;
 
 type ArtistRow = {
   id: string;
@@ -511,6 +509,13 @@ const RatingStars = memo(function RatingStars({ value, sourceId, onRate, disable
   );
 });
 
+/** A pending file issues refresh; `forceImmediate` bypasses the hover hold. */
+type IssuesRefreshRequest = { readonly forceImmediate: boolean };
+
+function mergeRefreshRequests(pending: IssuesRefreshRequest | null, forceImmediate: boolean): IssuesRefreshRequest {
+  return { forceImmediate: forceImmediate || (pending?.forceImmediate ?? false) };
+}
+
 async function reportPoolTimeout(context: string, value: unknown) {
   const message = value instanceof Error ? value.message : String(value);
   if (!message.includes("pool timed out while waiting for an open connection")) {
@@ -652,17 +657,32 @@ function App() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isIssuesPanelOpen, setIsIssuesPanelOpen] = useState(false);
   const [revealPaths, setRevealPaths] = useState<readonly string[] | null>(null);
-  // False from opening the panel until its first refresh settles, so a reveal
-  // doesn't scroll to a row that the refresh then moves or replaces.
-  const [hasPolledSinceOpen, setHasPolledSinceOpen] = useState(false);
+  // False from opening the panel until a refresh started since then is applied,
+  // so a reveal doesn't scroll to a row that the refresh then moves or replaces.
+  const [hasFetchedSinceOpen, setHasFetchedSinceOpen] = useState(false);
+  // A fresh token for each opening of the panel (null while closed), so a refresh
+  // started before a close can't mark a later opening as fetched.
+  const issuesPanelSessionRef = useRef<object | null>(null);
   const [fileIssues, setFileIssues] = useState<FileIssue[]>([]);
   const [pendingFileIssues, setPendingFileIssues] = useState<FileIssue[] | null>(null);
   // While the pointer is over the panel, background updates are held so rows
   // don't shift under it; they are applied when the pointer leaves.
   const isPointerOverIssuesPanelRef = useRef(false);
-  // Bumped when an issue mutation starts and again when it settles, so a poll
+  // Bumped when an issue mutation starts and again when it settles, so a refresh
   // that began before a mutation can't overwrite its result with older data.
   const issueMutationCounterRef = useRef(0);
+  // Issue mutations currently running.
+  const activeIssueMutationsRef = useRef(0);
+  // A refresh dropped for racing with a mutation that is still running, to be
+  // redone once no mutation is running (null when there is none).
+  const refetchIssuesAfterMutationRef = useRef<IssuesRefreshRequest | null>(null);
+  // Refreshes run one at a time: while one is in flight, further requests are
+  // folded into a single follow-up (null when none is queued).
+  const isIssuesRefreshInFlightRef = useRef(false);
+  const queuedIssuesRefreshRef = useRef<IssuesRefreshRequest | null>(null);
+  // The last refresh failure logged, so a persistent error isn't logged repeatedly.
+  const lastIssuesErrorRef = useRef<string | null>(null);
+  // The latest refresh failure, shown in the panel; null once a refresh succeeds.
   const [issuesRefreshError, setIssuesRefreshError] = useState<string | null>(null);
   const fileIssuesRef = useRef<FileIssue[]>(fileIssues);
   fileIssuesRef.current = fileIssues;
@@ -903,8 +923,9 @@ function App() {
 
   /**
    * Runs a write that changes the issue list. Brackets it with counter bumps so
-   * in-flight polls are discarded, and reports failures (log + `onError`)
-   * instead of letting them vanish. Resolves to whether `action` succeeded.
+   * in-flight refreshes are discarded (and redone afterwards), and reports
+   * failures (log + `onError`) instead of letting them vanish. Resolves to
+   * whether `action` succeeded.
    */
   async function runIssueMutation(
     description: string,
@@ -912,6 +933,7 @@ function App() {
     onError: (message: string) => void = setError,
   ): Promise<boolean> {
     issueMutationCounterRef.current += 1;
+    activeIssueMutationsRef.current += 1;
     try {
       await action();
       return true;
@@ -921,6 +943,12 @@ function App() {
       return false;
     } finally {
       issueMutationCounterRef.current += 1;
+      activeIssueMutationsRef.current -= 1;
+      const redo = refetchIssuesAfterMutationRef.current;
+      if (redo !== null && activeIssueMutationsRef.current === 0) {
+        refetchIssuesAfterMutationRef.current = null;
+        void refreshFileIssues(redo.forceImmediate);
+      }
     }
   }
 
@@ -1600,19 +1628,58 @@ function App() {
     }
   }, []);
 
-  // Fire-and-forget refresh of the issue list, used wherever a backend change
-  // (not the panel's own poll) may have mutated the in-memory issue log.
-  const refreshFileIssues = useCallback(() => {
+  /**
+   * Refetch the issue list. Called when the backend emits `file-issues-changed`,
+   * when the panel opens, and once after bootstrap; nothing polls.
+   *
+   * Single-flight: a request made while a fetch is running queues one follow-up
+   * fetch instead of piling requests onto the DB pool. A result that raced with
+   * a user mutation is dropped and fetched again once the mutation settles (see
+   * `runIssueMutation`). Failures are shown in the panel (`issuesRefreshError`)
+   * and logged once per distinct message.
+   */
+  const refreshFileIssues = useCallback(async (forceImmediate = false) => {
+    if (isIssuesRefreshInFlightRef.current) {
+      queuedIssuesRefreshRef.current = mergeRefreshRequests(queuedIssuesRefreshRef.current, forceImmediate);
+      return;
+    }
+    isIssuesRefreshInFlightRef.current = true;
     const mutationsAtStart = issueMutationCounterRef.current;
-    invoke<FileIssue[]>("get_file_issues").then(
-      (issues) => {
-        // Drop a result that raced with a user mutation, matching the panel poll.
-        if (issueMutationCounterRef.current === mutationsAtStart) {
-          updateFileIssues(issues);
+    const panelSession = issuesPanelSessionRef.current;
+    try {
+      const fetched = await invoke<FileIssue[]>("get_file_issues");
+      lastIssuesErrorRef.current = null;
+      setIssuesRefreshError(null);
+      if (issueMutationCounterRef.current !== mutationsAtStart) {
+        console.debug("Discarded a file issues refresh that raced with a mutation");
+        // Redo it once no mutation is running; if they have all settled already,
+        // nothing else would.
+        const redoRef = activeIssueMutationsRef.current > 0 ? refetchIssuesAfterMutationRef : queuedIssuesRefreshRef;
+        redoRef.current = mergeRefreshRequests(redoRef.current, forceImmediate);
+      } else {
+        updateFileIssues(fetched, forceImmediate);
+        // Fresh data since this opening of the panel, so a pending reveal can be
+        // resolved against it instead of a stale snapshot.
+        if (panelSession !== null && panelSession === issuesPanelSessionRef.current) {
+          setHasFetchedSinceOpen(true);
         }
-      },
-      (e) => console.error("Failed to refresh file issues", e),
-    );
+      }
+    } catch (err) {
+      const message = String(err);
+      setIssuesRefreshError(message);
+      if (message !== lastIssuesErrorRef.current) {
+        lastIssuesErrorRef.current = message;
+        console.error("Failed to refresh file issues", err);
+        await reportPoolTimeout("file issues refresh", err);
+      }
+    } finally {
+      isIssuesRefreshInFlightRef.current = false;
+    }
+    const queued = queuedIssuesRefreshRef.current;
+    if (queued !== null) {
+      queuedIssuesRefreshRef.current = null;
+      await refreshFileIssues(queued.forceImmediate);
+    }
   }, [updateFileIssues]);
 
   // `mouseleave` doesn't fire when the panel unmounts, so closing resets the
@@ -1630,63 +1697,24 @@ function App() {
   }, []);
   const clearRevealPaths = useCallback(() => { setRevealPaths(null); }, []);
 
-  // After bootstrap, load the issue list.
+  // After bootstrap, load the issue list once. (`bootstrap` itself is replaced
+  // by every import-progress poll, so don't depend on it.)
+  const hasBootstrap = bootstrap !== null;
   useEffect(() => {
-    if (!bootstrap) return;
-    void (async () => {
-      try {
-        const issues = await invoke<FileIssue[]>("get_file_issues");
-        updateFileIssues(issues);
-      } catch (issuesError) {
-        console.error("Failed to load file issues after bootstrap", issuesError);
-      }
-    })();
-  }, [bootstrap]);
+    if (hasBootstrap) void refreshFileIssues();
+  }, [hasBootstrap, refreshFileIssues]);
 
-  // Load the issue list when the panel opens, then keep it fresh while it stays
-  // open. Each fetch is scheduled after the previous one settles, so requests
-  // can't pile up when the DB pool is busy.
+  // Load the issue list when the panel opens. Later changes arrive through
+  // `file-issues-changed`.
   useEffect(() => {
     if (!isIssuesPanelOpen) return;
-    let isCancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // Log only when the failure changes, so a persistent error doesn't flood the console.
-    let lastErrorMessage: string | null = null;
-    const poll = async (forceImmediate: boolean) => {
-      const mutationsAtStart = issueMutationCounterRef.current;
-      try {
-        const fetched = await invoke<FileIssue[]>("get_file_issues");
-        if (isCancelled) return;
-        lastErrorMessage = null;
-        setIssuesRefreshError(null);
-        if (issueMutationCounterRef.current === mutationsAtStart) {
-          updateFileIssues(fetched, forceImmediate);
-          // A poll has replaced the list with fresh data, so a pending reveal can
-          // be resolved against it instead of waiting on a stale snapshot.
-          setHasPolledSinceOpen(true);
-        } else {
-          console.debug("Discarded a file issues poll result that raced with a mutation");
-        }
-      } catch (err) {
-        const message = String(err);
-        if (message !== lastErrorMessage) {
-          lastErrorMessage = message;
-          console.error("Failed to refresh the file issues panel", err);
-          await reportPoolTimeout("file issues poll", err);
-        }
-        if (!isCancelled) setIssuesRefreshError(message);
-      }
-      if (isCancelled) return;
-      timer = setTimeout(() => { void poll(false); }, FILE_ISSUES_POLL_MS);
-    };
-    void poll(true);
+    issuesPanelSessionRef.current = {};
+    void refreshFileIssues(true);
     return () => {
-      isCancelled = true;
-      clearTimeout(timer);
-      setHasPolledSinceOpen(false);
-      setIssuesRefreshError(null);
+      issuesPanelSessionRef.current = null;
+      setHasFetchedSinceOpen(false);
     };
-  }, [isIssuesPanelOpen, updateFileIssues]);
+  }, [isIssuesPanelOpen, refreshFileIssues]);
 
   useEffect(() => {
     if (!bootstrap || bootstrap.needs_setup) {
@@ -1866,11 +1894,11 @@ function App() {
           setError(event.payload.message);
         }
       });
-      // The backend emits this when the in-memory issue log changes (e.g. a
-      // playback error is recorded), so the ⚠ surfaces it without opening the panel.
+      // The backend emits this (coalesced) whenever the issue list may have
+      // changed, so the ⚠ count and an open panel stay current without polling.
       const unlistenFileIssues = await listen("file-issues-changed", () => {
         if (isMounted) {
-          refreshFileIssues();
+          void refreshFileIssues();
         }
       });
       const unlistenJobUpdate = await listen<{remaining: number; job_type: string}>("job-update", (event) => {
@@ -1879,16 +1907,11 @@ function App() {
           setCurrentJobType(event.payload.job_type);
         }
       });
-      let lastDamaged = 0;
+      // Newly found corrupt files arrive through `file-issues-changed`.
       const unlistenIntegrity = await listen<{done: number; total: number; damaged: number}>("integrity-progress", (event) => {
         if (!isMounted) return;
         const progress = event.payload;
         setIntegrityProgress(progress.done < progress.total ? progress : null);
-        // Surface newly found corrupt files without waiting for the issues panel to be opened.
-        if (progress.damaged !== lastDamaged) {
-          lastDamaged = progress.damaged;
-          refreshFileIssues();
-        }
       });
       const unlistenLoved = await listen<LastFmLovedStatusEvent>("lastfm-loved-status", (event) => {
         const { loved, source_id, artist, track } = event.payload;
@@ -4655,7 +4678,7 @@ function App() {
               firstDupIndexByFile={firstDupIndexByFile}
               deletingBackups={deletingBackups}
               actions={issueActions}
-              revealPaths={hasPolledSinceOpen ? revealPaths : null}
+              revealPaths={hasFetchedSinceOpen ? revealPaths : null}
               onRevealHandled={clearRevealPaths}
             />
           </div>

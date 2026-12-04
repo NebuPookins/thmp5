@@ -3,6 +3,7 @@ mod audio_probe;
 mod command_error;
 mod commands;
 mod db;
+mod file_issue_events;
 pub mod file_issues;
 pub mod fingerprint;
 mod importer;
@@ -18,6 +19,7 @@ mod waveform;
 
 use audio::AudioEngineHandle;
 use db::DbPool;
+use file_issue_events::{FileIssuesChanged, LibraryWatcher};
 use file_issues::FileIssueLog;
 use importer::ImportManager;
 use models::LastFmLovedStatusEvent;
@@ -38,6 +40,8 @@ pub struct AppState {
     pub player: AudioEngineHandle,
     pub log_file_path: String,
     pub file_issues: FileIssueLog,
+    /// Watches the music root so files deleted outside the app surface as missing-file issues.
+    pub library_watcher: LibraryWatcher,
     /// Total number of background jobs (rescans + deletes) queued or in-progress.
     /// Used for UI progress display and to decide when to invalidate cache.
     pub pending_jobs: AtomicI64,
@@ -76,7 +80,9 @@ pub fn run() {
             } else {
                 tracing::info!("ACOUSTID_API_KEY not set — fingerprint lookups disabled");
             }
-            let file_issues = FileIssueLog::new();
+            let file_issues_changed = FileIssuesChanged::default();
+            file_issue_events::spawn_emitter(app.handle().clone(), file_issues_changed.clone());
+            let file_issues = FileIssueLog::new(file_issues_changed.clone());
             let write_serializer = Arc::new(Semaphore::new(1));
 
             // Channel for the audio engine to send Last.fm events to a background listener.
@@ -218,7 +224,10 @@ pub fn run() {
                 .map_err(|e| format!("Failed to build in-memory catalog: {e}"))?;
             let catalog = storage::CatalogStore::new(
                 catalog,
-                Arc::new(storage::TauriReloadNotifier::new(app.handle().clone())),
+                Arc::new(storage::TauriReloadNotifier::new(
+                    app.handle().clone(),
+                    file_issues_changed.clone(),
+                )),
             );
             memory_diagnostics::log_snapshot("after_catalog_load");
             memory_diagnostics::spawn_periodic_logging(catalog.clone(), file_issues.clone());
@@ -235,6 +244,7 @@ pub fn run() {
                 player,
                 log_file_path: log_path.display().to_string(),
                 file_issues,
+                library_watcher: LibraryWatcher::new(file_issues_changed.clone()),
                 pending_jobs: AtomicI64::new(0),
                 write_serializer,
                 lastfm_auth_token: Mutex::new(None),
@@ -242,6 +252,11 @@ pub fn run() {
 
             match tauri::async_runtime::block_on(commands::load_music_root(&pool)) {
                 Ok(Some(root_path)) => {
+                    // Registering a recursive watch walks the whole tree, so don't block startup.
+                    tauri::async_runtime::spawn(commands::watch_music_root(
+                        &state.library_watcher,
+                        std::path::Path::new(&root_path),
+                    ));
                     state
                         .importer
                         .spawn_scan(pool.clone(), root_path, acoustid_api_key.clone());
@@ -335,7 +350,8 @@ pub fn run() {
 const INTEGRITY_BACKFILL_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Check the audio of library files that predate the integrity check, one at a time at idle
-/// priority, reporting progress with `integrity-progress` events. Deliberately separate from the
+/// priority, reporting progress with `integrity-progress` events (each damaged file found
+/// marks `file-issues-changed`). Deliberately separate from the
 /// `pending_jobs` queue: this run can take hours, and the frontend reloads library data only
 /// when that queue drains.
 fn spawn_integrity_backfill(app: tauri::AppHandle) {
@@ -351,12 +367,17 @@ fn spawn_integrity_backfill(app: tauri::AppHandle) {
                 tracing::warn!(?progress, "Failed to emit integrity-progress: {e}");
             }
         };
-        let result = run_backfill(&state.db, &state.write_serializer, |progress| {
-            if let Ok(mut l) = last.lock() {
-                *l = Some(progress);
-            }
-            emit(progress);
-        })
+        let result = run_backfill(
+            &state.db,
+            &state.write_serializer,
+            state.file_issues.changed(),
+            |progress| {
+                if let Ok(mut l) = last.lock() {
+                    *l = Some(progress);
+                }
+                emit(progress);
+            },
+        )
         .await;
         if let Err(e) = result {
             tracing::error!("Integrity backfill aborted: {e:#}");

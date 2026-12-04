@@ -4,6 +4,7 @@ use super::scanner::{
 };
 use crate::audio_probe::StreamIntegrity;
 use crate::db::DbPool;
+use crate::file_issue_events::FileIssuesChanged;
 use crate::file_issues::{FileIssueKind, FileIssueLog};
 use crate::fingerprint::{self, AcoustIdMatch};
 use crate::models::{DuplicateFrameInfo, DurationCorrection, ImportStats, TrackMetadata};
@@ -31,6 +32,22 @@ pub(crate) fn integrity_columns(integrity: Option<StreamIntegrity>) -> (bool, Op
     (integrity.is_some(), integrity.and_then(|i| i.description()))
 }
 
+/// The `corruption` stored for the local source at `file_path`; `None` if there is no such
+/// source or it has no known corruption.
+async fn stored_corruption(
+    conn: &mut sqlx::SqliteConnection,
+    file_path: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar!(
+        "SELECT corruption FROM source WHERE file_path = ?",
+        file_path
+    )
+    .fetch_optional(conn)
+    .await
+    .with_context(|| format!("Failed to read the stored corruption of {file_path}"))?
+    .flatten())
+}
+
 pub(crate) struct PreparedImport {
     path: PathBuf,
     path_str: String,
@@ -52,6 +69,7 @@ pub async fn import_paths(
     paths: Vec<String>,
     acoustid_key: Option<&str>,
     serializer: &Semaphore,
+    file_issues_changed: &FileIssuesChanged,
 ) -> Result<ImportStats> {
     let mut stats = ImportStats {
         scanned: 0,
@@ -68,7 +86,9 @@ pub async fn import_paths(
                 match entry {
                     Ok(file) => {
                         stats.scanned += 1;
-                        match import_file(db, &file, acoustid_key, serializer).await {
+                        match import_file(db, &file, acoustid_key, serializer, file_issues_changed)
+                            .await
+                        {
                             Ok(true) => stats.imported += 1,
                             Ok(false) => stats.skipped += 1,
                             Err(e) => {
@@ -88,7 +108,7 @@ pub async fn import_paths(
             }
         } else if path.is_file() && is_audio_file(path) {
             stats.scanned += 1;
-            match import_file(db, path, acoustid_key, serializer).await {
+            match import_file(db, path, acoustid_key, serializer, file_issues_changed).await {
                 Ok(true) => stats.imported += 1,
                 Ok(false) => stats.skipped += 1,
                 Err(e) => {
@@ -203,6 +223,10 @@ pub async fn rescan_source(
         .set_busy_timeout(std::time::Duration::from_secs(30))
         .await
         .context("Failed to set busy timeout for source rescan transaction")?;
+    // Read outside the transaction so it starts with its write: a deferred transaction that
+    // reads first can fail with SQLITE_BUSY_SNAPSHOT when upgrading. Every `corruption` writer
+    // holds the write serializer, so the value can't change before the update.
+    let previous_corruption = stored_corruption(&mut db_conn, &path_str).await?;
     let mut tx = db_conn
         .begin()
         .await
@@ -264,6 +288,9 @@ pub async fn rescan_source(
     tx.commit()
         .await
         .context("Failed to commit source rescan transaction")?;
+    if scan_ran && previous_corruption != corruption {
+        file_issues.changed().mark();
+    }
 
     tracing::info!(path = %path.display(), source_id = %source_id, "Rescanned source");
     for warning in blocking.warnings {
@@ -325,17 +352,19 @@ pub async fn rescan_source(
 }
 
 /// Returns `Ok(true)` if imported, `Ok(false)` if skipped (already exists).
+/// Marks `file_issues_changed` if the stored corruption verdict changed.
 pub(crate) async fn import_file(
     db: &DbPool,
     path: &Path,
     acoustid_key: Option<&str>,
     serializer: &Semaphore,
+    file_issues_changed: &FileIssuesChanged,
 ) -> Result<bool> {
     let Some(prepared) = prepare_import(db, path, acoustid_key).await? else {
         return Ok(false);
     };
 
-    store_prepared_import(db, prepared, serializer).await
+    store_prepared_import(db, prepared, serializer, file_issues_changed).await
 }
 
 pub(crate) async fn prepare_import(
@@ -485,10 +514,13 @@ pub(crate) async fn prepare_import(
     }))
 }
 
+/// Store a prepared import, marking `file_issues_changed` if the stored corruption verdict
+/// changed.
 pub(crate) async fn store_prepared_import(
     db: &DbPool,
     prepared: PreparedImport,
     serializer: &Semaphore,
+    file_issues_changed: &FileIssuesChanged,
 ) -> Result<bool> {
     let PreparedImport {
         path,
@@ -552,6 +584,8 @@ pub(crate) async fn store_prepared_import(
         .acquire(format!("import.store.transaction path={path_str}"))
         .await
         .context("Failed to acquire DB connection for import transaction")?;
+    // Read before the transaction; see the same read in `rescan_source`.
+    let previous_corruption = stored_corruption(&mut conn, &path_str).await?;
     let mut tx = conn
         .begin()
         .await
@@ -608,6 +642,9 @@ pub(crate) async fn store_prepared_import(
     tx.commit()
         .await
         .context("Failed to commit import transaction")?;
+    if scan_ran && previous_corruption != corruption {
+        file_issues_changed.mark();
+    }
 
     tracing::debug!(
         path = %path.display(),
@@ -810,6 +847,7 @@ pub(crate) mod tests {
                 None,
             ),
             serializer,
+            &FileIssuesChanged::default(),
         )
         .await
         .unwrap();
@@ -821,7 +859,7 @@ pub(crate) mod tests {
         let db_path = tmp.path().join("test.db");
         let pool = init_pool(&db_path).await.unwrap();
         let serializer = tokio::sync::Semaphore::new(1);
-        let file_issues = FileIssueLog::new();
+        let file_issues = FileIssueLog::default();
 
         let file_path = tmp.path().join("test_dup.mp3");
         import_mp3_as_source(&pool, &file_path, &duplicate_frame_mp3(), &serializer).await;
@@ -886,7 +924,7 @@ pub(crate) mod tests {
         let db_path = tmp.path().join("test.db");
         let pool = init_pool(&db_path).await.unwrap();
         let serializer = tokio::sync::Semaphore::new(1);
-        let file_issues = FileIssueLog::new();
+        let file_issues = FileIssueLog::default();
 
         let file_path = tmp.path().join("test_dup.mp3");
         import_mp3_as_source(&pool, &file_path, &duplicate_frame_mp3(), &serializer).await;
@@ -928,7 +966,7 @@ pub(crate) mod tests {
         let db_path = tmp.path().join("test.db");
         let pool = init_pool(&db_path).await.unwrap();
         let serializer = tokio::sync::Semaphore::new(1);
-        let file_issues = FileIssueLog::new();
+        let file_issues = FileIssueLog::default();
 
         let file_path = tmp.path().join("test_dup.mp3");
         import_mp3_as_source(&pool, &file_path, &duplicate_frame_mp3(), &serializer).await;
@@ -1010,7 +1048,7 @@ pub(crate) mod tests {
         let db_path = tmp.path().join("test.db");
         let pool = init_pool(&db_path).await.unwrap();
         let serializer = tokio::sync::Semaphore::new(1);
-        let file_issues = FileIssueLog::new();
+        let file_issues = FileIssueLog::default();
 
         let tag1_frames = vec![
             crate::library::scanner::id3_frame(b"TIT2", b"\x03First Title"),
@@ -1032,6 +1070,7 @@ pub(crate) mod tests {
                 None,
             ),
             &serializer,
+            &FileIssuesChanged::default(),
         )
         .await
         .unwrap();
@@ -1065,6 +1104,49 @@ pub(crate) mod tests {
     // entirely in-memory at catalog load time.
 
     #[tokio::test]
+    async fn storing_an_import_marks_file_issues_changed_only_when_corruption_changes() {
+        use crate::audio_probe::Damage;
+        let tmp = TempDir::new().unwrap();
+        let pool = init_pool(&tmp.path().join("test.db")).await.unwrap();
+        let serializer = tokio::sync::Semaphore::new(1);
+        let file = tmp.path().join("song.mp3");
+        std::fs::write(&file, clean_mp3()).unwrap();
+        let damaged = || {
+            Some(StreamIntegrity::Damaged(Damage::StreamError {
+                at_ms: 5,
+                frames: None,
+            }))
+        };
+        let store_marks = |integrity: Option<StreamIntegrity>| {
+            let (pool, serializer, file) = (&pool, &serializer, &file);
+            async move {
+                let changed = FileIssuesChanged::default();
+                let marks = changed.subscribe();
+                let prepared = PreparedImport {
+                    integrity,
+                    ..prepared_import_for_path(file, tagged_meta("T", "A", "A", "Al", 1), None)
+                };
+                store_prepared_import(pool, prepared, serializer, &changed)
+                    .await
+                    .unwrap();
+                marks.has_changed().unwrap()
+            }
+        };
+
+        assert!(store_marks(damaged()).await, "new corruption");
+        assert!(!store_marks(damaged()).await, "same corruption again");
+        assert!(!store_marks(None).await, "scan did not run");
+        assert!(
+            store_marks(Some(StreamIntegrity::Clean)).await,
+            "corruption cleared"
+        );
+        assert!(
+            !store_marks(Some(StreamIntegrity::Clean)).await,
+            "still clean"
+        );
+    }
+
+    #[tokio::test]
     async fn test_same_mbid_creates_same_recording() {
         let tmp = TempDir::new().unwrap();
         let db_path = tmp.path().join("test.db");
@@ -1089,6 +1171,7 @@ pub(crate) mod tests {
                 Some(mbid),
             ),
             &serializer,
+            &FileIssuesChanged::default(),
         )
         .await
         .unwrap();
@@ -1102,6 +1185,7 @@ pub(crate) mod tests {
                 Some(mbid),
             ),
             &serializer,
+            &FileIssuesChanged::default(),
         )
         .await
         .unwrap();
@@ -1204,6 +1288,7 @@ pub(crate) mod tests {
                 None,
             ),
             &serializer,
+            &FileIssuesChanged::default(),
         )
         .await
         .unwrap();
@@ -1216,6 +1301,7 @@ pub(crate) mod tests {
                 None,
             ),
             &serializer,
+            &FileIssuesChanged::default(),
         )
         .await
         .unwrap();
@@ -1260,6 +1346,7 @@ pub(crate) mod tests {
                     Some(&format!("acoustid-{title}")),
                 ),
                 serializer,
+                &FileIssuesChanged::default(),
             )
             .await
             .unwrap();
@@ -1295,7 +1382,7 @@ pub(crate) mod tests {
                     Some(&format!("acoustid-{title}")),
                 )
             };
-            store_prepared_import(&pool, import, &serializer)
+            store_prepared_import(&pool, import, &serializer, &FileIssuesChanged::default())
                 .await
                 .unwrap();
         }
