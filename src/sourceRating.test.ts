@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SourceRow } from "./autoDj";
+import type { SourceRow } from "./bindings";
 import { makeQueueItem, makeRecording } from "./testHelpers";
 import { applySourceRating, applySourceRatingToItem } from "./sourceRating";
 

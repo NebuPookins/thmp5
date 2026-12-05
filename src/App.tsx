@@ -5,10 +5,10 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import EntityDetailView, { type DetailNav } from "./EntityDetailView";
-import { pickNextTrack, pinPrimarySource, pinSource, type QueueItem, type RecordingRow } from "./autoDj";
+import { pickNextTrack, pinPrimarySource, pinSource, type QueueItem } from "./autoDj";
 import { applySourceRating, applySourceRatingToItem } from "./sourceRating";
 import { describeLastPlayed } from "./lastPlayed";
-import { NO_TRACKS, applyTrackEdits, buildTrackSet, hasTrack, loveToggleAction, sameTrack, withTrack, type LovedTrack, type TrackEdit } from "./lastfmLove";
+import { NO_TRACKS, applyTrackEdits, buildTrackSet, hasTrack, loveToggleAction, sameTrack, withTrack, type TrackEdit } from "./lastfmLove";
 import { calculatePomodoroBatch, parsePomodoroDuration, formatPomodoroDuration, DEFAULT_TARGET_MS } from "./pomodoro";
 import {
   type QueueEntry,
@@ -21,16 +21,11 @@ import {
 } from "./queue";
 import { refreshItem, repinItem, snapshotOf } from "./queueReconciliation";
 import {
-  type CompoundArtistCheck,
-  type MergeConflict,
   artistFixReducer,
   mergeModalReducer,
   canSubmitRelink,
   relinkModalReducer,
   removeMissingReducer,
-  type FileDisposal,
-  type ReplaceCorruptOutcome,
-  type RelinkCandidate,
   type RelinkKind,
   type RelinkSubject,
   type SplitSourceDetail,
@@ -43,71 +38,52 @@ import { endedEventAppliesTo } from "./trackEnded";
 import { clampMenuPosition } from "./contextMenuPosition";
 import { formatDuration, formatDurationCompact } from "./formatDuration";
 import { RelinkModal, RELINK_KINDS } from "./RelinkModal";
-import { FileIssueList, type FileIssue, type FileIssueListActions } from "./FileIssueList";
+import { FileIssueList, type FileIssueListActions } from "./FileIssueList";
 import { FileIssueIndicator } from "./FileIssueIndicator";
+import type {
+  AppBootstrap,
+  AppConfig,
+  ArtistRow,
+  BackfillProgress,
+  CompoundArtistCheck,
+  CatalogReloaded,
+  DbPoolDebugSnapshot,
+  EntityRatingUpdate,
+  ExternalCommand,
+  FileDisposal,
+  FileIssue,
+  ImportProgress,
+  InitialSetupRequest,
+  JobUpdate,
+  LastFmAuthUrl,
+  LastFmLoveTrackRequest,
+  LastFmLovedTrack,
+  LastFmLovedStatusEvent,
+  LastFmStatus,
+  LibrarySummary,
+  MergeConflict,
+  MergeDecision,
+  PlaylistRow,
+  PlayerErrorEvent,
+  PlayHistoryInput,
+  PlayerState,
+  PlayRequest,
+  PlayStarted,
+  QueueSettingsUpdate,
+  RecordingPage,
+  RecordingRatingUpdateResult,
+  RecordingRow,
+  RelinkCandidate,
+  ReleaseGroupRow,
+  ReplaceCorruptOutcome,
+  SaveSmartPlaylistRequest,
+  SeekRequest,
+  SmartPlaylistResult,
+  SourceRatingUpdateRequest,
+  TrackEndedEvent,
+  VolumeRequest,
+} from "./bindings";
 import "./App.css";
-
-type LibrarySummary = {
-  recording_count: number;
-  artist_count: number;
-  release_group_count: number;
-  source_count: number;
-};
-
-type DbPoolLeaseInfo = {
-  id: number;
-  purpose: string;
-  acquired_at_unix_ms: number;
-  held_for_ms: number;
-};
-
-type DbPoolWaiterInfo = {
-  id: number;
-  purpose: string;
-  requested_at_unix_ms: number;
-  waiting_for_ms: number;
-};
-
-type DbPoolDebugSnapshot = {
-  size: number;
-  idle: number;
-  active_connection_count: number;
-  waiting_request_count: number;
-  active_connections: DbPoolLeaseInfo[];
-  waiting_requests: DbPoolWaiterInfo[];
-};
-
-type ImportProgress = {
-  is_running: boolean;
-  root_path: string | null;
-  current_path: string | null;
-  scanned: number;
-  imported: number;
-  skipped: number;
-  errors: number;
-  error_messages: string[];
-  started_at: string | null;
-  fingerprinting_count: number;
-  finished_at: string | null;
-};
-
-type ExternalCommand = {
-  name: string;
-  template: string;
-};
-
-type AppConfig = {
-  music_root: string | null;
-  queue_history_limit: number;
-  external_commands: ExternalCommand[];
-};
-
-type AppBootstrap = {
-  needs_setup: boolean;
-  config: AppConfig;
-  import_progress: ImportProgress;
-  library_summary: LibrarySummary;
-};
 
 const RECORDINGS_PAGE_SIZE = 5_000;
 const RECORDINGS_LOAD_MAX_ATTEMPTS = 3;
@@ -129,104 +105,8 @@ type CatalogSync = {
 /** What triggers a library load: a catalog generation the backend announced, or a caller that needs a fresh load. */
 type LibraryLoadRequest = { readonly generation: number } | { readonly force: true };
 
-/** Mirrors the backend's `RecordingPage`: rows plus the catalog generation they came from. */
-type RecordingPage = {
-  generation: number;
-  rows: RecordingRow[];
-};
-
-type ArtistRow = {
-  id: string;
-  name: string;
-  sort_name: string;
-  release_group_count: number;
-  recording_count: number;
-  rating: number | null;
-  last_played: string | null;
-};
-
-type ReleaseGroupRow = {
-  id: string;
-  title: string;
-  artist_credit_name: string | null;
-  primary_artist_id: string | null;
-  release_count: number;
-  recording_count: number;
-  release_date: string | null;
-  rating: number | null;
-  last_played: string | null;
-};
-
-type EntityRatingUpdate = {
-  id: string;
-  rating: number | null;
-};
-
-type RecordingRatingUpdateResult = {
-  recording: EntityRatingUpdate;
-  release_groups: EntityRatingUpdate[];
-  artists: EntityRatingUpdate[];
-  affected_recordings: EntityRatingUpdate[];
-};
-
-type SmartPlaylistResult = {
-  recordings: RecordingRow[];
-  total_duration_ms: number;
-  sql: string;
-};
-
-type PlaylistRow = {
-  id: number;
-  name: string;
-  kind: string;
-  query: string | null;
-};
-
-type PlaybackStatus = "stopped" | "loading" | "playing" | "paused";
-
-/** Mirrors `commands::PlayStarted`: the source the backend actually started. */
-type PlayStarted = { source_id: string };
-
-type PlayerState = {
-  status: PlaybackStatus;
-  source_id: string | null;
-  title: string | null;
-  artist: string | null;
-  duration_ms: number | null;
-  position_ms: number;
-  volume: number;
-  normalization_enabled: boolean;
-  normalization_gain: number;
-  normalization_source: string;
-};
-
-type PlayerErrorEvent = {
-  message: string;
-};
-
-type TrackEndedEvent = {
-  source_id: string;
-  position_ms: number;
-  /** "failed": the decoder errored (reported via player-error); not counted as a play. */
-  reason: "completed" | "failed";
-};
-
 const areIssuesEqual = (a: readonly FileIssue[], b: readonly FileIssue[]): boolean =>
   a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
-
-type LastFmStatus = {
-  configured: boolean;
-  logged_in: boolean;
-  username: string | null;
-};
-
-type LastFmLovedStatusEvent = {
-  /** null when the lookup failed: unknown, not "not loved". */
-  loved: boolean | null;
-  source_id: string;
-  artist: string;
-  track: string;
-};
 
 type ContextMenuState =
   | { kind: "recording"; x: number; y: number; path: string; recording: RecordingRow }
@@ -734,7 +614,7 @@ function App() {
     if (mergeModal.phase !== "ready") return;
     const filePath = mergeModal.filePath;
     const requestId = mergeModal.requestId;
-    const decisions = mergeModal.conflicts.map((c) => ({
+    const decisions = mergeModal.conflicts.map((c): MergeDecision => ({
       frame_id: c.frame_id,
       value: mergeModal.choices[c.frame_id] ?? c.values[0],
     }));
@@ -1062,7 +942,7 @@ function App() {
   const canGoForward = navState ? navState.index < navState.stack.length - 1 : false;
   const [pendingJobs, setPendingJobs] = useState(0);
   const [currentJobType, setCurrentJobType] = useState("");
-  const [integrityProgress, setIntegrityProgress] = useState<{done: number; total: number; damaged: number} | null>(null);
+  const [integrityProgress, setIntegrityProgress] = useState<BackfillProgress | null>(null);
   const releaseGroupSearchInFlightRef = useRef(false);
   const releaseGroupPruneInFlightRef = useRef(false);
   const queuedReleaseGroupSearchRef = useRef<{ artistId: string | null; search: string } | null>(null);
@@ -1311,7 +1191,7 @@ function App() {
     setIsSavingPlaylist(true);
     setSmartError(null);
     try {
-      await invoke<PlaylistRow>("save_smart_playlist", { request: { name, query: q } });
+      await invoke<PlaylistRow>("save_smart_playlist", { request: { name, query: q } satisfies SaveSmartPlaylistRequest });
       setSavePlaylistName("");
       await loadPlaylists();
     } catch (e) {
@@ -1732,7 +1612,7 @@ function App() {
 
   useEffect(() => {
     let isMounted = true;
-    const unlistenPromise = listen<{ generation: number }>("catalog-reloaded", (event) => {
+    const unlistenPromise = listen<CatalogReloaded>("catalog-reloaded", (event) => {
       if (isMounted) {
         void requestLibraryLoad({ generation: event.payload.generation });
       }
@@ -1901,14 +1781,14 @@ function App() {
           void refreshFileIssues();
         }
       });
-      const unlistenJobUpdate = await listen<{remaining: number; job_type: string}>("job-update", (event) => {
+      const unlistenJobUpdate = await listen<JobUpdate>("job-update", (event) => {
         if (isMounted) {
           setPendingJobs(Math.max(0, event.payload.remaining));
           setCurrentJobType(event.payload.job_type);
         }
       });
       // Newly found corrupt files arrive through `file-issues-changed`.
-      const unlistenIntegrity = await listen<{done: number; total: number; damaged: number}>("integrity-progress", (event) => {
+      const unlistenIntegrity = await listen<BackfillProgress>("integrity-progress", (event) => {
         if (!isMounted) return;
         const progress = event.payload;
         setIntegrityProgress(progress.done < progress.total ? progress : null);
@@ -2022,7 +1902,7 @@ function App() {
     if (isLovedListLoaded || loveLoadInFlightRef.current) return;
     loveLoadInFlightRef.current = true;
     const generation = loveLoadGenerationRef.current;
-    invoke<LovedTrack[]>("lastfm_get_loved_tracks").then(
+    invoke<LastFmLovedTrack[]>("lastfm_get_loved_tracks").then(
       (tracks) => {
         if (generation !== loveLoadGenerationRef.current) return;
         loveLoadInFlightRef.current = false;
@@ -2158,7 +2038,7 @@ function App() {
     const sourceId = finishedTrack.source.id;
     try {
       await invoke("record_play_history", {
-        input: { source_id: sourceId, duration_played_ms: playedMs },
+        input: { source_id: sourceId, duration_played_ms: playedMs } satisfies PlayHistoryInput,
       });
     } catch (recordError) {
       frontendLog("error", "record_play_history failed", {
@@ -2174,7 +2054,7 @@ function App() {
 
   /** The single place that asks the backend to play a source. */
   function startPlayback(sourceId: string) {
-    void invoke<PlayStarted>("play", { request: { source_id: sourceId } }).then((started) => {
+    void invoke<PlayStarted>("play", { request: { source_id: sourceId } satisfies PlayRequest }).then((started) => {
       if (currentTrackRef.current?.source.id === sourceId) {
         startedSourceRef.current = { requested: sourceId, actual: started.source_id };
       }
@@ -2217,7 +2097,7 @@ function App() {
 
     try {
       const config = await invoke<AppConfig>("complete_initial_setup", {
-        request: { music_root: wizardPath },
+        request: { music_root: wizardPath } satisfies InitialSetupRequest,
       });
       const summary = await invoke<LibrarySummary>("get_library_summary");
       const progress = await invoke<ImportProgress>("get_import_progress");
@@ -2290,7 +2170,7 @@ function App() {
 
     try {
       const config = await invoke<AppConfig>("update_queue_settings", {
-        update: { queue_history_limit: parsed },
+        update: { queue_history_limit: parsed } satisfies QueueSettingsUpdate,
       });
       setBootstrap((current) =>
         current
@@ -2625,7 +2505,7 @@ function App() {
         position_ms: nextPositionMs,
       }));
       await invoke<PlayerState>("seek", {
-        request: { position_ms: nextPositionMs },
+        request: { position_ms: nextPositionMs } satisfies SeekRequest,
       });
     } catch (seekError) {
       setError(seekError instanceof Error ? seekError.message : String(seekError));
@@ -2657,7 +2537,7 @@ function App() {
         volume: nextVolume,
       }));
       await invoke<PlayerState>("set_volume", {
-        request: { volume: nextVolume },
+        request: { volume: nextVolume } satisfies VolumeRequest,
       });
     } catch (volumeError) {
       setError(volumeError instanceof Error ? volumeError.message : String(volumeError));
@@ -2694,7 +2574,7 @@ function App() {
       setLovePending((prev) => withTrack(prev, track.artist, track.title, pending));
     setPending(true);
     try {
-      await invoke(command, { request: { artist: track.artist, track: track.title } });
+      await invoke(command, { request: { artist: track.artist, track: track.title } satisfies LastFmLoveTrackRequest });
       // Keyed to the requested track, so it applies even if playback moved on.
       applyLoveEdit(track.artist, track.title, nextLoved);
       // Update the player's heart if the playing track has the same name, even as a different recording.
@@ -2742,7 +2622,7 @@ function App() {
     if (isLastfmConnecting) return;
     setIsLastfmConnecting(true);
     try {
-      const { url } = await invoke<{ url: string }>("lastfm_get_auth_url");
+      const { url } = await invoke<LastFmAuthUrl>("lastfm_get_auth_url");
       setLastfmAuthUrl(url);
       await openUrl(url);
     } catch (e) {
@@ -2809,7 +2689,7 @@ function App() {
 
     try {
       const updateResult = await invoke<RecordingRatingUpdateResult>("set_source_rating", {
-        request: { source_id: sourceId, stars },
+        request: { source_id: sourceId, stars } satisfies SourceRatingUpdateRequest,
       });
       // Reconcile the recording's displayed rating with the server's computed average
       setRecordings((current) => applyAggregateRatings(current, [updateResult.recording]));

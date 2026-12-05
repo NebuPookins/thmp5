@@ -15,6 +15,8 @@ mod models;
 pub mod query;
 mod sleep_inhibitor;
 pub mod storage;
+#[cfg(test)]
+mod ts_bindings;
 mod waveform;
 
 use audio::AudioEngineHandle;

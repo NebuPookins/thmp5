@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { findFirstIssueIndex, issueRowKeys, revealRowKey, type FileIssue } from "./FileIssueList";
+import { findFirstIssueIndex, issueRowKeys, revealRowKey } from "./FileIssueList";
+import type { FileIssue } from "./bindings";
 
 const issue = (over: Partial<FileIssue> = {}): FileIssue => ({
   file_path: "/a.mp3",

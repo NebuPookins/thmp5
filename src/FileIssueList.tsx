@@ -1,20 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { frontendLog } from "./frontendLog";
+import type { FileIssue, FileIssueKind } from "./bindings";
 
-export type FileIssue = {
-  file_path: string;
-  kind: "manual" | "import_error" | "playback_error" | "duplicate_frame" | "backup_file_exists" | "duration_mismatch" | "corrupt_audio" | "missing_file";
-  message: string;
-  source_id?: string;
-  recording_id?: string;
-  frame_id?: string;
-  field_name?: string;
-  lofty_value?: string;
-  corrected_value?: string;
-  backup_path?: string;
-};
-
-export const fileIssueLabel = (kind: FileIssue["kind"]): string => ({
+export const fileIssueLabel = (kind: FileIssueKind): string => ({
   manual: "File issue",
   import_error: "Import error",
   playback_error: "Playback error",

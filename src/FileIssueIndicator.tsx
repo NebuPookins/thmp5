@@ -1,4 +1,5 @@
-import { fileIssueLabel, type FileIssue } from "./FileIssueList";
+import { fileIssueLabel } from "./FileIssueList";
+import type { FileIssue } from "./bindings";
 
 /**
  * The small warning marker shown next to songs with file issues. Clicking it asks

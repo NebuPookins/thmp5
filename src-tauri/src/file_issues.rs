@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum FileIssueKind {
     Manual,
@@ -35,7 +35,9 @@ impl FileIssueKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+// Every `Option` field is `skip_serializing_if = "Option::is_none"`, i.e. absent rather than null.
+#[ts(optional_fields)]
 pub struct FileIssue {
     pub file_path: String,
     pub kind: FileIssueKind,

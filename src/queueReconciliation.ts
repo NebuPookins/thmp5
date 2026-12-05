@@ -4,7 +4,8 @@
  * recording or gone away (removed, relinked, replaced, rescanned, ...).
  */
 
-import { pinPrimarySource, pinSource, type QueueItem, type RecordingRow } from "./autoDj";
+import { pinPrimarySource, pinSource, type QueueItem } from "./autoDj";
+import type { RecordingRow } from "./bindings";
 
 /** Lookups over one catalog snapshot. */
 export type CatalogSnapshot = {

@@ -2,7 +2,8 @@
  * Shared test helpers used across test files.
  */
 
-import { pinPrimarySource, type QueueItem, type RecordingRow, type SourceRow } from "./autoDj";
+import { pinPrimarySource, type QueueItem } from "./autoDj";
+import type { RecordingRow, SourceRow } from "./bindings";
 
 export const FAKE_NOW = 1_000_000_000_000; // a fixed "now" in ms
 export const ONE_DAY_MS = 86_400_000;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { RecordingRow, SourceRow } from "./autoDj";
+import type { RecordingRow, SourceRow } from "./bindings";
 import { refreshItem, repinItem, snapshotOf } from "./queueReconciliation";
 import { makeQueueItem, makeRecording } from "./testHelpers";
 

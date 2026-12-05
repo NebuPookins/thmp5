@@ -8,15 +8,14 @@ import {
   removeMissingReducer,
   splitModalReducer,
   type ArtistFixState,
-  type CompoundArtistCheck,
   type MergeModalState,
-  type RelinkCandidate,
   type RelinkModalState,
   type RelinkSubject,
   type RelinkKind,
   type SplitModalState,
   type SplitRecordingDetail,
 } from "./modalReducers";
+import type { CompoundArtistCheck, RelinkCandidate } from "./bindings";
 
 function detail(id: string, sourceIds: string[]): SplitRecordingDetail {
   return {

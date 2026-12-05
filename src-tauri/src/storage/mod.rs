@@ -205,7 +205,7 @@ impl CatalogStore {
 }
 
 /// Payload of the `catalog-reloaded` Tauri event.
-#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[derive(Debug, Clone, Copy, serde::Serialize, ts_rs::TS)]
 pub struct CatalogReloaded {
     pub generation: u64,
 }

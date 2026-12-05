@@ -65,7 +65,7 @@ pub struct PlayRequest {
 }
 
 /// Why the decoder stopped producing samples for a track.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackEndReason {
     /// The decoder reached the end of the stream.
@@ -75,14 +75,15 @@ pub enum TrackEndReason {
     Failed,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 pub struct TrackEndedEvent {
     pub source_id: String,
     pub position_ms: u64,
+    /// `failed`: the decoder errored (already reported as a `player-error`); not counted as a play.
     pub reason: TrackEndReason,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 pub struct PlayerErrorEvent {
     pub message: String,
 }

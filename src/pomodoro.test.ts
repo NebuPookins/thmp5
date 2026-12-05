@@ -4,8 +4,8 @@ import {
   calculatePomodoroBatch,
   parsePomodoroDuration,
   formatPomodoroDuration,
-  type RecordingRow,
 } from "./pomodoro";
+import type { RecordingRow } from "./bindings";
 import { parsePlayedAt, type QueueItem } from "./autoDj";
 import { FAKE_NOW, ONE_DAY_MS, makeQueueItem } from "./testHelpers";
 

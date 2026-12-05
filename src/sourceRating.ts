@@ -3,7 +3,8 @@
  * Ratings live on sources; a recording's rating is the average of its sources'.
  */
 
-import type { QueueItem, RecordingRow, SourceRow } from "./autoDj";
+import type { QueueItem } from "./autoDj";
+import type { RecordingRow, SourceRow } from "./bindings";
 
 function averageRating(sources: SourceRow[]): number | null {
   const ratings = sources.flatMap((s) => (s.rating === null ? [] : [s.rating]));

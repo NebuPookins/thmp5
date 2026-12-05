@@ -31,8 +31,8 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use tauri::Emitter;
 
-#[derive(Clone, Serialize)]
-struct JobUpdate {
+#[derive(Clone, Serialize, ts_rs::TS)]
+pub(crate) struct JobUpdate {
     remaining: i64,
     job_type: String,
 }
@@ -1260,7 +1260,7 @@ async fn merge_source_onto(
 }
 
 /// How the corrupt file is disposed of when it is replaced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum FileDisposal {
     /// Move to the system trash (recoverable).
@@ -1299,7 +1299,7 @@ async fn dispose_of_file(path: &str, disposal: FileDisposal) -> Result<(), Dispo
 
 /// Outcome of `replace_corrupt_source`. Failing to trash is an expected, recoverable outcome (the
 /// frontend offers a permanent delete), so it is not a `CommandError`.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, ts_rs::TS)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum ReplaceCorruptOutcome {
     Replaced,
@@ -1539,7 +1539,7 @@ fn compute_normalization_gain(
 /// the same recording was used instead. (The engine applies the request
 /// asynchronously, so a player snapshot taken here would still describe the
 /// previous track.)
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
 pub struct PlayStarted {
     pub source_id: String,
 }
@@ -1800,7 +1800,7 @@ pub async fn get_library_summary(
 
 /// One page of recordings, tagged with the generation of the catalog it was
 /// read from so callers can detect a catalog swap between pages.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, ts_rs::TS)]
 pub struct RecordingPage {
     pub generation: u64,
     pub rows: Vec<RecordingRow>,
@@ -2667,7 +2667,7 @@ pub async fn split_recording(
 }
 
 /// Severity of a message forwarded from the frontend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
 pub enum FrontendLogLevel {
     Debug,

@@ -109,7 +109,7 @@ async fn record_verdict(
 }
 
 /// Progress of a backfill run, reported before the first file and after each one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 pub struct BackfillProgress {
     pub done: usize,
     pub total: usize,

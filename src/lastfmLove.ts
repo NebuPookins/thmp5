@@ -1,3 +1,5 @@
+import type { LastFmLovedTrack } from "./bindings";
+
 export type LoveToggleAction = {
   command: "lastfm_love_track" | "lastfm_unlove_track";
   nextLoved: boolean;
@@ -10,12 +12,6 @@ export function loveToggleAction(currentlyLoved: boolean): LoveToggleAction {
     : { command: "lastfm_love_track", nextLoved: true };
 }
 
-/** A loved track as returned by the `lastfm_get_loved_tracks` command. */
-export type LovedTrack = {
-  artist: string;
-  track: string;
-};
-
 /** Last.fm matches artist/title case-insensitively, so loved lookups do too. */
 function lovedKey(artist: string, title: string): string {
   const norm = (s: string) => s.normalize("NFC").toLowerCase();
@@ -26,7 +22,7 @@ function lovedKey(artist: string, title: string): string {
 export const NO_TRACKS: ReadonlySet<string> = new Set();
 
 /** Build a lookup set of tracks (e.g. loved tracks) for case-insensitive membership tests. */
-export function buildTrackSet(tracks: readonly LovedTrack[]): ReadonlySet<string> {
+export function buildTrackSet(tracks: readonly LastFmLovedTrack[]): ReadonlySet<string> {
   return new Set(tracks.map((t) => lovedKey(t.artist, t.track)));
 }
 

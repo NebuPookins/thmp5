@@ -1,19 +1,21 @@
 import React, { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import {
-  type DetailNav,
-  type SourceTagInfo,
-  type SourceDetail,
-  type ArtistDetail,
-  type TrackDetail,
-  type ReleaseCompleteness,
-  type ReleaseGroupDetail,
-  type RecordingDetail,
-} from "./entityTypes";
+import type { DetailNav } from "./entityTypes";
+import type {
+  ArtistDetail,
+  FileIssue,
+  RecordingDetail,
+  ReleaseCompleteness,
+  ReleaseGroupDetail,
+  ReleaseGroupRow,
+  SourceDetail,
+  SourceTagInfo,
+  TagWriteResult,
+  TrackDetail,
+} from "./bindings";
 import { detailReducer } from "./entityDetailReducer";
 import { useRequestId } from "./useRequestId";
-import type { FileIssue } from "./FileIssueList";
 import { FileIssueIndicator } from "./FileIssueIndicator";
 import "./EntityDetailView.css";
 
@@ -80,14 +82,6 @@ type Props = {
 };
 
 // ── Tag editing types ─────────────────────────────────────────────────────────
-
-type TagWriteResult = {
-  backup_path: string;
-  pre_audio_hash: number[];
-  post_audio_hash: number[];
-  pre_full_hash: number[];
-  frame_count: number;
-};
 
 type TagEditState = {
   sourceIdx: number;
@@ -932,16 +926,9 @@ type MergePanelProps = {
   onCancel: () => void;
 };
 
-type SearchResultRow = {
-  id: string;
-  title: string;
-  artist_credit_name: string | null;
-  recording_count: number;
-};
-
 function MergePanel({ currentGroupId, currentGroupTitle, onMergeComplete, onCancel }: MergePanelProps) {
   const [searchText, setSearchText] = useState("");
-  const [results, setResults] = useState<SearchResultRow[]>([]);
+  const [results, setResults] = useState<ReleaseGroupRow[]>([]);
   const [searching, setSearching] = useState(false);
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
@@ -965,7 +952,7 @@ function MergePanel({ currentGroupId, currentGroupTitle, onMergeComplete, onCanc
       const requestId = searchRequestIdRef.current;
       setSearching(true);
       try {
-        const rows = await invoke<SearchResultRow[]>("list_release_groups", {
+        const rows = await invoke<ReleaseGroupRow[]>("list_release_groups", {
           search: value.trim(),
         });
         if (requestId !== searchRequestIdRef.current) return;

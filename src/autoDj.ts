@@ -2,44 +2,7 @@
  * Pure AutoDJ selection logic — extracted so it can be unit-tested without React.
  */
 
-export interface RecordingRow {
-  id: string;
-  title: string;
-  duration_ms: number | null;
-  primary_artist_id: string | null;
-  artist_credit_name: string | null;
-  genre: string | null;
-  rating: number | null;
-  predicted_rating: number | null;
-  play_count: number;
-  last_played: string | null;
-  primary_source_id: string | null;
-  primary_source_path: string | null;
-  tags: string[];
-  artist_ids: string[];
-  source_paths: string[];
-  sources: SourceRow[];
-  releases: ReleaseInfo[];
-}
-
-/** One playable file/stream backing a recording; ratings are tracked per source. */
-export interface SourceRow {
-  id: string;
-  file_path: string | null;
-  duration_ms: number | null;
-  format: string | null;
-  rating: number | null;
-  play_count: number;
-  last_played: string | null;
-}
-
-export interface ReleaseInfo {
-  release_group_id: string;
-  release_group_title: string;
-  track_position: number | null;
-  disc_position: number | null;
-  disc_total: number | null;
-}
+import type { RecordingRow, SourceRow } from "./bindings";
 
 /**
  * A recording pinned to the specific source that is queued, playing or was

@@ -1,5 +1,5 @@
 // State machine driving EntityDetailView's fetch of whichever entity is
-// currently navigated to. The wire-model types live in `entityTypes.ts`.
+// currently navigated to. The wire-model types are generated into `bindings.ts`.
 //
 // `artist` / `releaseGroup` / `recording` used to be three independently
 // nullable useState fields, refreshed by an effect keyed on the `nav` prop.
@@ -11,7 +11,7 @@
 // time, and a stale response can't overwrite a newer one because its
 // requestId no longer matches.
 
-import type { ArtistDetail, ReleaseGroupDetail, RecordingDetail } from "./entityTypes";
+import type { ArtistDetail, ReleaseGroupDetail, RecordingDetail } from "./bindings";
 
 export type DetailEntity =
   | { type: "artist"; data: ArtistDetail }

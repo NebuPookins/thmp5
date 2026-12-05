@@ -1,9 +1,10 @@
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 // ── IPC response types (serialized to frontend) ──────────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum PlaybackStatus {
     #[default]
@@ -13,7 +14,7 @@ pub enum PlaybackStatus {
     Paused,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct PlayerState {
     pub status: PlaybackStatus,
     pub source_id: Option<String>,
@@ -27,22 +28,22 @@ pub struct PlayerState {
     pub normalization_source: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct PlayRequest {
     pub source_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct SeekRequest {
     pub position_ms: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct VolumeRequest {
     pub volume: f32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct ImportStats {
     pub scanned: u32,
     pub imported: u32,
@@ -51,7 +52,7 @@ pub struct ImportStats {
     pub error_messages: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct FixMergedRecordingsStats {
     pub recordings_checked: u32,
     pub recordings_split: u32,
@@ -59,7 +60,7 @@ pub struct FixMergedRecordingsStats {
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, TS)]
 pub struct ImportProgress {
     pub is_running: bool,
     pub root_path: Option<String>,
@@ -75,20 +76,20 @@ pub struct ImportProgress {
     pub fingerprinting_count: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExternalCommand {
     pub name: String,
     pub template: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct AppConfig {
     pub music_root: Option<String>,
     pub queue_history_limit: i64,
     pub external_commands: Vec<ExternalCommand>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct AppBootstrap {
     pub needs_setup: bool,
     pub config: AppConfig,
@@ -96,7 +97,7 @@ pub struct AppBootstrap {
     pub library_summary: LibrarySummary,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct LibrarySummary {
     pub recording_count: i64,
     pub artist_count: i64,
@@ -104,7 +105,7 @@ pub struct LibrarySummary {
     pub source_count: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct DbPoolLeaseInfo {
     pub id: u64,
     pub purpose: String,
@@ -112,7 +113,7 @@ pub struct DbPoolLeaseInfo {
     pub held_for_ms: u128,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct DbPoolWaiterInfo {
     pub id: u64,
     pub purpose: String,
@@ -120,7 +121,7 @@ pub struct DbPoolWaiterInfo {
     pub waiting_for_ms: u128,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct DbPoolDebugSnapshot {
     pub size: u32,
     pub idle: usize,
@@ -130,7 +131,7 @@ pub struct DbPoolDebugSnapshot {
     pub waiting_requests: Vec<DbPoolWaiterInfo>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct ReleaseInfo {
     pub release_group_id: String,
     pub release_group_title: String,
@@ -141,7 +142,7 @@ pub struct ReleaseInfo {
 
 /// One playable file/stream backing a recording. Ratings, play counts and
 /// last-played are tracked here; a recording's values are derived from these.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct SourceRow {
     pub id: String,
     pub file_path: Option<String>,
@@ -153,7 +154,7 @@ pub struct SourceRow {
 }
 
 /// A live library source that a missing source's user data could be relinked onto.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
 pub struct RelinkCandidate {
     pub source_id: String,
     pub file_path: String,
@@ -168,7 +169,7 @@ pub struct RelinkCandidate {
     pub same_recording: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct RecordingRow {
     pub id: String,
     pub title: String,
@@ -189,7 +190,7 @@ pub struct RecordingRow {
     pub releases: Vec<ReleaseInfo>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct ArtistRow {
     pub id: String,
     pub name: String,
@@ -200,7 +201,7 @@ pub struct ArtistRow {
     pub last_played: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct ReleaseGroupRow {
     pub id: String,
     pub title: String,
@@ -213,35 +214,35 @@ pub struct ReleaseGroupRow {
     pub last_played: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct InitialSetupRequest {
     pub music_root: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct QueueSettingsUpdate {
     pub queue_history_limit: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct PlayHistoryInput {
     pub source_id: String,
     pub duration_played_ms: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct SourceRatingUpdateRequest {
     pub source_id: String,
     pub stars: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct EntityRatingUpdate {
     pub id: String,
     pub rating: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct RecordingRatingUpdateResult {
     pub recording: EntityRatingUpdate,
     pub release_groups: Vec<EntityRatingUpdate>,
@@ -252,13 +253,13 @@ pub struct RecordingRatingUpdateResult {
     pub affected_recordings: Vec<EntityRatingUpdate>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct Id3FrameDebugRequest {
     pub path: String,
     pub frame_id: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct Id3FrameDebugInfo {
     pub frame_id: String,
     pub field_name: String,
@@ -355,14 +356,14 @@ pub struct SmartPlaylistRequest {
     pub query: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct SmartPlaylistResult {
     pub recordings: Vec<RecordingRow>,
     pub total_duration_ms: i64,
     pub sql: String, // for debugging/display
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct PlaylistRow {
     pub id: i64,
     pub name: String,
@@ -370,7 +371,7 @@ pub struct PlaylistRow {
     pub query: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct SaveSmartPlaylistRequest {
     pub name: String,
     pub query: String,
@@ -378,7 +379,7 @@ pub struct SaveSmartPlaylistRequest {
 
 // ── Entity detail view types ─────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct ArtistDetail {
     pub id: String,
     pub name: String,
@@ -392,7 +393,7 @@ pub struct ArtistDetail {
     pub guest_appearances: Vec<GuestAppearanceReleaseGroup>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct ArtistReleaseGroup {
     pub id: String,
     pub title: String,
@@ -404,7 +405,7 @@ pub struct ArtistReleaseGroup {
     pub artist_credit_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct GuestAppearanceTrack {
     pub recording_id: String,
     pub recording_title: String,
@@ -412,7 +413,7 @@ pub struct GuestAppearanceTrack {
     pub disc_position: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct GuestAppearanceReleaseGroup {
     pub id: String,
     pub title: String,
@@ -423,7 +424,7 @@ pub struct GuestAppearanceReleaseGroup {
     pub tracks: Vec<GuestAppearanceTrack>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct ReleaseGroupDetail {
     pub id: String,
     pub title: String,
@@ -436,11 +437,12 @@ pub struct ReleaseGroupDetail {
     pub releases: Vec<ReleaseDetail>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReleaseCompleteness {
     Complete,
     Incomplete {
+        #[ts(type = "[MissingTrackDetail, ...Array<MissingTrackDetail>]")]
         missing_tracks: NonEmpty<MissingTrackDetail>,
     },
     Unknown {
@@ -449,13 +451,13 @@ pub enum ReleaseCompleteness {
     },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct SourceDisagreementGroup {
     pub description: String,
     pub source_paths: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct ReleaseDetail {
     pub id: String,
     pub title: String,
@@ -467,7 +469,7 @@ pub struct ReleaseDetail {
     pub completeness: ReleaseCompleteness,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct MissingTrackDetail {
     pub disc_position: i64,
     pub track_position: i64,
@@ -475,7 +477,7 @@ pub struct MissingTrackDetail {
     pub recording_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct MediumDetail {
     pub id: String,
     pub position: i64,
@@ -483,7 +485,7 @@ pub struct MediumDetail {
     pub tracks: Vec<TrackDetail>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct TrackDetail {
     pub id: String,
     pub position: i64,
@@ -497,7 +499,7 @@ pub struct TrackDetail {
     pub primary_source_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct RecordingDetail {
     pub id: String,
     pub title: String,
@@ -518,7 +520,7 @@ pub struct RecordingDetail {
     pub sources: Vec<SourceDetail>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct RecordingArtistInfo {
     pub artist_id: String,
     pub name: String,
@@ -527,7 +529,7 @@ pub struct RecordingArtistInfo {
     pub credited_as: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct SourceDetail {
     pub id: String,
     pub source_type: String,
@@ -539,14 +541,14 @@ pub struct SourceDetail {
     pub tags: Vec<SourceTagInfo>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct SourceTagInfo {
     pub frame_id: String,
     pub field_name: String,
     pub value: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct CompoundArtistCheck {
     pub is_compound: bool,
     pub evidence_count: usize,
@@ -557,39 +559,39 @@ pub struct CompoundArtistCheck {
 
 // ── Last.fm scrobbling ─────────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct LastFmStatus {
     pub configured: bool,
     pub logged_in: bool,
     pub username: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub struct LastFmAuthUrl {
     pub url: String,
 }
 
 /// One entry of the user's Last.fm loved-tracks list.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
 pub struct LastFmLovedTrack {
     pub artist: String,
     pub track: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct LastFmLoveTrackRequest {
     pub artist: String,
     pub track: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct LastFmNowPlayingRequest {
     pub artist: String,
     pub track: String,
     pub album: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct LastFmScrobbleRequest {
     pub artist: String,
     pub track: String,
@@ -597,7 +599,7 @@ pub struct LastFmScrobbleRequest {
     pub timestamp: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct LastFmGetTrackLovedRequest {
     pub artist: String,
     pub track: String,
@@ -609,7 +611,7 @@ pub struct LastFmGetTrackLovedRequest {
 /// `source_id` rather than artist/track text: those strings come from the
 /// playing file's raw ID3 tags, which can differ from the catalog's
 /// MusicBrainz-derived `artist_credit_name`/`title` the frontend displays.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct LastFmLovedStatusEvent {
     /// `None` when the lookup failed: the status is unknown, not "not loved".
     pub loved: Option<bool>,

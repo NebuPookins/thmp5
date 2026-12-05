@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Result of a tag write operation.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 pub struct TagWriteResult {
     /// Path to the backup file (never auto-deleted).
     pub backup_path: String,
@@ -281,7 +281,7 @@ pub fn delete_frame(path: &Path, frame_id: &str) -> Result<TagWriteResult> {
 }
 
 /// A single conflicting frame discovered across consecutive ID3v2 tags.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 pub struct MergeConflict {
     /// Wire frame ID (e.g. "TIT2", or "TXXX:description").
     pub frame_id: String,
@@ -292,7 +292,7 @@ pub struct MergeConflict {
 }
 
 /// The user's chosen value for one conflicting frame during a merge.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ts_rs::TS)]
 pub struct MergeDecision {
     pub frame_id: String,
     pub value: String,

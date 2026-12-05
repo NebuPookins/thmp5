@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-
-export type FrontendLogLevel = "debug" | "info" | "warn" | "error";
+import type { FrontendLogLevel } from "./bindings";
 
 /**
  * Write to the backend app log (fire-and-forget) and mirror to the console.

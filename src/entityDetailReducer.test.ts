@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { detailReducer, type DetailState } from "./entityDetailReducer";
-import type { ArtistDetail, RecordingDetail } from "./entityTypes";
+import type { ArtistDetail, RecordingDetail } from "./bindings";
 
 function artist(id: string): ArtistDetail {
   return {

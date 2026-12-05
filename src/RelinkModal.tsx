@@ -1,10 +1,9 @@
 import { useMemo, type Dispatch } from "react";
-import type { RecordingRow, SourceRow } from "./autoDj";
+import type { FileDisposal, RecordingRow, SourceRow } from "./bindings";
 import { formatDuration } from "./formatDuration";
 import {
   canCompareRelink,
   canSubmitRelink,
-  type FileDisposal,
   type RelinkKind,
   type RelinkModalAction,
   type RelinkModalState,

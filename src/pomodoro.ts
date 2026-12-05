@@ -6,15 +6,8 @@
  * pure-function, testable-module pattern.
  */
 
-import {
-  buildExclusionSet,
-  parsePlayedAt,
-  type RecordingRow,
-  type QueueItem,
-} from "./autoDj";
-
-// Re-export for consumers
-export type { RecordingRow, QueueItem };
+import { buildExclusionSet, parsePlayedAt, type QueueItem } from "./autoDj";
+import type { RecordingRow } from "./bindings";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 

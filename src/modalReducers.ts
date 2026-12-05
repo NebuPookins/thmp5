@@ -7,15 +7,15 @@
 // entity. A requestId tied to the open/action that started the request makes
 // a stale response unrepresentable — the reducer just drops it.
 
-import type { SourceTagInfo } from "./entityTypes";
+import type {
+  CompoundArtistCheck,
+  MergeConflict,
+  RecordingDetail,
+  RelinkCandidate,
+  SourceDetail,
+} from "./bindings";
 
 // ── Merge modal (duplicate-tag resolution) ──────────────────────────────────
-
-export type MergeConflict = {
-  frame_id: string;
-  field_name: string;
-  values: string[];
-};
 
 export type MergeModalState =
   | { phase: "closed" }
@@ -78,14 +78,6 @@ export function mergeModalReducer(state: MergeModalState, action: MergeModalActi
 
 // ── Artist-fix modal (compound-artist detection) ────────────────────────────
 
-export type CompoundArtistCheck = {
-  is_compound: boolean;
-  evidence_count: number;
-  total_sources_checked: number;
-  individual_artist_names: string[];
-  source_examples: string[];
-};
-
 export type ArtistFixOutcome =
   | { kind: "ok"; result: CompoundArtistCheck }
   | { kind: "err"; error: string };
@@ -129,23 +121,14 @@ export function artistFixReducer(state: ArtistFixState, action: ArtistFixAction)
 
 // ── Split-recording modal ───────────────────────────────────────────────────
 
-export type SplitSourceDetail = {
-  id: string;
-  source_type: string;
-  file_path: string | null;
-  duration_ms: number | null;
-  tags: SourceTagInfo[];
-};
+/** The part of a `SourceDetail` the split modal shows. */
+export type SplitSourceDetail = Pick<SourceDetail, "id" | "source_type" | "file_path" | "duration_ms" | "tags">;
 
-export type SplitRecordingDetail = {
-  id: string;
-  title: string;
-  artist_credit_name: string | null;
-  primary_artist_id: string | null;
-  genre: string | null;
-  bpm: number | null;
-  sources: SplitSourceDetail[];
-};
+/** The part of a `RecordingDetail` (from `get_recording_detail`) the split modal shows. */
+export type SplitRecordingDetail = Pick<
+  RecordingDetail,
+  "id" | "title" | "artist_credit_name" | "primary_artist_id" | "genre" | "bpm"
+> & { sources: SplitSourceDetail[] };
 
 export type SplitModalState =
   | { phase: "closed" }
@@ -209,12 +192,6 @@ export function splitModalReducer(state: SplitModalState, action: SplitModalActi
 
 // ── Relink-missing / replace-corrupt source modal ───────────────────────────
 
-/** How the corrupt file is disposed of when replaced; mirrors Rust `FileDisposal`. */
-export type FileDisposal = "trash" | "delete";
-
-/** Result of `replace_corrupt_source`; mirrors Rust `ReplaceCorruptOutcome`. */
-export type ReplaceCorruptOutcome = { outcome: "replaced" } | { outcome: "trash_failed"; message: string };
-
 /** What is wrong with the source: its file is gone (relink), or its audio is damaged (replace). */
 export type RelinkKind = "relink_missing" | "replace_corrupt";
 
@@ -255,19 +232,6 @@ export function removeMissingReducer(state: RemoveMissingState, action: RemoveMi
       return state.phase === "open" && state.status === "ready" ? { phase: "closed" } : state;
   }
 }
-
-/** A live library source the missing source's data can be moved onto. */
-export type RelinkCandidate = {
-  source_id: string;
-  file_path: string;
-  recording_id: string;
-  title: string;
-  artist: string | null;
-  album: string | null;
-  duration_ms: number | null;
-  rating: number | null;
-  same_recording: boolean;
-};
 
 /**
  * Where the flow is: picking a replacement, or comparing the subject with the selected one
