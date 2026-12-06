@@ -21,6 +21,7 @@ use crate::models::{
     SeekRequest, SmartPlaylistResult, SourceRatingUpdateRequest, VolumeRequest,
 };
 use crate::query;
+use crate::storage::memory::LocalSource;
 use crate::storage::{Announce, Catalog, CatalogReader};
 use crate::AppState;
 use anyhow::Context;
@@ -1544,6 +1545,47 @@ pub struct PlayStarted {
     pub source_id: String,
 }
 
+/// `requested` if its file exists, otherwise the first other source of the same recording (per
+/// the catalog) whose file does. The missing source's row is left alone: its plays, rating and
+/// playlist entries hang off it, and the File Issues panel lets the user relink or merge it.
+///
+/// Any failure to stat counts as unavailable here (unlike `file_is_missing`), since falling back
+/// destroys nothing. Sources imported since the last catalog reload are not considered.
+async fn require_playable_source(
+    state: &AppState,
+    requested: LocalSource,
+) -> Result<LocalSource, CommandError> {
+    let alternatives = state
+        .catalog
+        .read()
+        .await
+        .other_local_sources_of_recording(&requested.id);
+    let candidates = std::iter::once(requested.clone()).chain(alternatives);
+    let playable = tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .find(|c| Path::new(&c.file_path).exists())
+    })
+    .await
+    .context("Source existence check panicked")?
+    .ok_or_else(|| {
+        CommandError::rejected(format!(
+            "File not found and no working alternative source exists: {}",
+            requested.file_path
+        ))
+    })?;
+    if playable.id != requested.id {
+        tracing::warn!(
+            missing_source_id = %requested.id,
+            missing_path = %requested.file_path,
+            using_source_id = %playable.id,
+            using_path = %playable.file_path,
+            "Source file missing; playing alternative"
+        );
+    }
+    Ok(playable)
+}
+
 #[tauri::command]
 #[tracing::instrument(skip_all, fields(source_id = %request.source_id))]
 pub async fn play(
@@ -1551,157 +1593,39 @@ pub async fn play(
     request: PlayRequest,
 ) -> Result<PlayStarted, CommandError> {
     tracing::info!("Play command received");
-    let mut conn = state
-        .db
-        .acquire(format!(
-            "command.play resolve_source source_id={}",
-            request.source_id
-        ))
-        .await
-        .context("Failed to acquire connection")?;
-    let row = sqlx::query!(
-        r#"SELECT
-            s.id                  AS "source_id!",
-            s.file_path           AS "file_path!",
-            s.raw_tags_json,
-            s.fingerprint,
-            s.replay_gain_track_db,
-            s.lufs
-         FROM source s
-         WHERE s.id = ?
-           AND s.source_type = 'local_file'
-           AND s.file_path IS NOT NULL"#,
-        request.source_id,
-    )
-    .fetch_optional(&mut *conn)
-    .await
-    .context("Failed to resolve source")?
-    .ok_or_else(|| CommandError::rejected("Playable local source not found."))?;
-
-    let mut source_id = row.source_id;
-    let mut file_path = row.file_path;
-    let raw_tags_json = row.raw_tags_json;
-    let fingerprint = row.fingerprint;
-
-    let tags: Vec<(String, String)> = raw_tags_json
-        .as_deref()
-        .and_then(|j| serde_json::from_str(j).ok())
-        .unwrap_or_default();
-    let title: Option<String> = tags
-        .iter()
-        .find(|(k, _)| k == "TIT2")
-        .map(|(_, v)| v.clone());
-    let artist: Option<String> = tags
-        .iter()
-        .find(|(k, _)| k == "TPE1")
-        .map(|(_, v)| v.clone());
-    let replay_gain_track_db = row.replay_gain_track_db;
-    let lufs = row.lufs;
-
-    // Compute the linear normalization gain and source label.
-    let (mut normalization_gain, mut normalization_source) =
-        compute_normalization_gain(replay_gain_track_db, lufs);
-
-    // If the file is missing, try to fall back to another source for the same
-    // recording using fingerprint (Chromaprint) or MBID from raw_tags.
-    if !std::path::Path::new(&file_path).exists() {
-        tracing::warn!(
-            source_id = %source_id,
-            path = %file_path,
-            "Source file missing; searching for alternatives"
-        );
-
-        // Try fingerprint-based fallback first, then MBID-based if no fingerprint.
-        let mut alt = if fingerprint.is_some() {
-            let alts = sqlx::query!(
-                r#"SELECT s.id AS "id!", s.file_path AS "file_path!", s.replay_gain_track_db, s.lufs
-                 FROM source s
-                 WHERE s.fingerprint = (SELECT fingerprint FROM source WHERE id = ?)
-                   AND s.id != ?
-                   AND s.source_type = 'local_file'
-                   AND s.file_path IS NOT NULL
-                 ORDER BY s.file_path"#,
-                source_id,
-                source_id,
-            )
-            .fetch_all(&mut *conn)
+    let requested_path = {
+        let mut conn = state
+            .db
+            .acquire(format!(
+                "command.play resolve_source source_id={}",
+                request.source_id
+            ))
             .await
-            .context("Failed to find alternative sources by fingerprint")?;
-
-            alts.into_iter()
-                .find(|alt| std::path::Path::new(&alt.file_path).exists())
-                .map(|alt| (alt.id, alt.file_path, alt.replay_gain_track_db, alt.lufs))
-        } else {
-            None
-        };
-
-        // Fall back to MBID-based lookup if fingerprint produced no result.
-        if alt.is_none() {
-            let mbid = tags
-                .iter()
-                .find(|(k, _)| k == "UFID:http://musicbrainz.org")
-                .map(|(_, v)| v.clone());
-            if let Some(mbid) = mbid {
-                let alts = sqlx::query!(
-                    r#"SELECT s.id AS "id!", s.file_path AS "file_path!", s.replay_gain_track_db, s.lufs, s.raw_tags_json
-                     FROM source s
-                     WHERE s.id != ?
-                       AND s.source_type = 'local_file'
-                       AND s.file_path IS NOT NULL
-                     ORDER BY s.file_path"#,
-                    source_id,
-                )
-                .fetch_all(&mut *conn)
-                .await
-                .context("Failed to find alternative sources by MBID")?;
-
-                for alt_row in alts {
-                    let alt_raw_tags = alt_row.raw_tags_json;
-                    let has_mbid = alt_raw_tags
-                        .as_deref()
-                        .and_then(|j| serde_json::from_str::<Vec<(String, String)>>(j).ok())
-                        .map(|t| {
-                            t.iter()
-                                .any(|(k, v)| k == "UFID:http://musicbrainz.org" && v == &mbid)
-                        })
-                        .unwrap_or(false);
-                    if has_mbid && std::path::Path::new(&alt_row.file_path).exists() {
-                        alt = Some((
-                            alt_row.id,
-                            alt_row.file_path,
-                            alt_row.replay_gain_track_db,
-                            alt_row.lufs,
-                        ));
-                        break;
-                    }
-                }
-            }
-        }
-
-        if let Some((alt_id, alt_path, alt_rg, alt_lufs)) = alt {
-            // Remove the stale source row silently.
-            sqlx::query!("DELETE FROM source WHERE id = ?", source_id)
-                .execute(&mut *conn)
-                .await
-                .context("Failed to remove missing source")?;
-            tracing::info!(
-                removed_source_id = %source_id,
-                removed_path = %file_path,
-                using_source_id = %alt_id,
-                using_path = %alt_path,
-                "Removed missing source, using alternative"
-            );
-            source_id = alt_id;
-            file_path = alt_path;
-            let (alt_gain, alt_src) = compute_normalization_gain(alt_rg, alt_lufs);
-            normalization_gain = alt_gain;
-            normalization_source = alt_src;
-        } else {
-            return Err(CommandError::rejected(format!(
-                "File not found and no working alternative source exists: {file_path}"
-            )));
-        }
-    }
+            .context("Failed to acquire connection")?;
+        sqlx::query_scalar!(
+            r#"SELECT file_path AS "file_path!"
+             FROM source
+             WHERE id = ?
+               AND source_type = 'local_file'
+               AND file_path IS NOT NULL"#,
+            request.source_id,
+        )
+        .fetch_optional(&mut *conn)
+        .await
+        .context("Failed to resolve source")?
+        .ok_or_else(|| CommandError::rejected("Playable local source not found."))?
+    };
+    let LocalSource {
+        id: source_id,
+        file_path,
+    } = require_playable_source(
+        &state,
+        LocalSource {
+            id: request.source_id,
+            file_path: requested_path,
+        },
+    )
+    .await?;
 
     tracing::info!(
         source_id = %source_id,
@@ -1709,11 +1633,40 @@ pub async fn play(
         "Resolved play request"
     );
 
-    let duration_ms: Option<i64> =
-        sqlx::query_scalar!("SELECT duration_ms FROM source WHERE id = ?", source_id)
-            .fetch_one(&mut *conn)
-            .await
-            .context("Failed to load source duration")?;
+    let mut conn = state
+        .db
+        .acquire(format!("command.play load_source source_id={source_id}"))
+        .await
+        .context("Failed to acquire connection")?;
+    // The source can vanish between the catalog snapshot and here (e.g. a concurrent merge).
+    let resolved = sqlx::query!(
+        "SELECT duration_ms, replay_gain_track_db, lufs, raw_tags_json
+         FROM source
+         WHERE id = ?
+           AND source_type = 'local_file'",
+        source_id
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .context("Failed to load source")?
+    .ok_or_else(|| CommandError::rejected("Playable local source not found."))?;
+    drop(conn);
+
+    let tags: Vec<(String, String)> = resolved
+        .raw_tags_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    let tag_value = |frame: &str| {
+        tags.iter()
+            .find(|(k, _)| k == frame)
+            .map(|(_, v)| v.clone())
+    };
+    let title = tag_value("TIT2");
+    let artist = tag_value("TPE1");
+    let duration_ms = resolved.duration_ms;
+    let (normalization_gain, normalization_source) =
+        compute_normalization_gain(resolved.replay_gain_track_db, resolved.lufs);
 
     state
         .player

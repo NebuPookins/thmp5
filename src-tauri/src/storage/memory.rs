@@ -21,6 +21,13 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 // ── Internal data structures ──────────────────────────────────────────────────
 
+/// A local-file source and its path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalSource {
+    pub id: String,
+    pub file_path: String,
+}
+
 #[derive(Clone)]
 struct RawSource {
     id: String,
@@ -234,6 +241,28 @@ impl MemoryCatalog {
         self.recording_index_by_source
             .get(source_id)
             .map(|&idx| self.recordings[idx].id.clone())
+    }
+
+    /// The other local sources grouped into the same recording as `source_id` (same MBID, file
+    /// hash or fingerprint), ordered by path. Empty if the source is not in the catalog.
+    /// Existence of the files is not checked here.
+    pub fn other_local_sources_of_recording(&self, source_id: &str) -> Vec<LocalSource> {
+        let mut sources: Vec<LocalSource> = self
+            .recording_index_by_source
+            .get(source_id)
+            .map(|&idx| &self.recordings[idx].sources)
+            .into_iter()
+            .flatten()
+            .filter(|s| s.source_type == "local_file" && s.id != source_id)
+            .filter_map(|s| {
+                s.file_path.as_ref().map(|path| LocalSource {
+                    id: s.id.clone(),
+                    file_path: path.clone(),
+                })
+            })
+            .collect();
+        sources.sort_by(|a, b| a.file_path.cmp(&b.file_path));
+        sources
     }
 
     /// Local sources a missing source could be relinked onto, best matches first, at most
@@ -2290,5 +2319,36 @@ mod tests {
             .find(|c| c.source_id == "moved")
             .is_some_and(|c| c.same_recording));
         assert_eq!(catalog.relink_candidates("dead", Some("song"), 1).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn other_local_sources_of_recording_lists_only_same_recording_siblings_by_path() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let pool = crate::db::init_pool(&tmp.path().join("test.db"))
+            .await
+            .unwrap();
+        insert_tagged_source(&pool, "missing", "/old/song.mp3", "h1", "Song", "Band").await;
+        insert_tagged_source(&pool, "copy-z", "/z/song.mp3", "h1", "Song", "Band").await;
+        insert_tagged_source(&pool, "copy-a", "/a/song.mp3", "h1", "Song", "Band").await;
+        insert_tagged_source(&pool, "cover", "/x/cover.mp3", "h2", "Song", "Other").await;
+        let catalog = MemoryCatalog::load_from_db(&pool).await.unwrap();
+
+        assert_eq!(
+            catalog.other_local_sources_of_recording("missing"),
+            [
+                super::LocalSource {
+                    id: "copy-a".into(),
+                    file_path: "/a/song.mp3".into()
+                },
+                super::LocalSource {
+                    id: "copy-z".into(),
+                    file_path: "/z/song.mp3".into()
+                },
+            ]
+        );
+        assert!(catalog.other_local_sources_of_recording("cover").is_empty());
+        assert!(catalog
+            .other_local_sources_of_recording("not-in-catalog")
+            .is_empty());
     }
 }

@@ -113,6 +113,12 @@ impl Catalog {
         }
     }
 
+    pub fn other_local_sources_of_recording(&self, source_id: &str) -> Vec<memory::LocalSource> {
+        match self {
+            Catalog::Memory(c) => c.other_local_sources_of_recording(source_id),
+        }
+    }
+
     pub fn relink_candidates(
         &self,
         dead_source_id: &str,
