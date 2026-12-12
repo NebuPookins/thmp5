@@ -6,6 +6,8 @@ use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::library::scanner::decode_id3v2_text;
+
 /// Result of a tag write operation.
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
 pub struct TagWriteResult {
@@ -894,52 +896,6 @@ fn is_text_frame(frame_id: &str) -> bool {
     (base.len() == 4 && base.starts_with('T') && base != "TXXX") || matches!(base, "TXXX" | "COMM")
 }
 
-fn decode_id3v2_text(data: &[u8], encoding: u8) -> String {
-    match encoding {
-        // ISO-8859-1: a trailing NUL is a terminator artifact, mirroring the
-        // trim already applied to the UTF-8 branch below.
-        0x00 => data
-            .iter()
-            .map(|&b| b as char)
-            .collect::<String>()
-            .trim_end_matches('\0')
-            .to_string(),
-        0x01 => {
-            let (bom, rest) = if data.len() >= 2 {
-                data.split_at(2)
-            } else {
-                return String::new();
-            };
-            let u16_data: Vec<u16> = rest
-                .chunks(2)
-                .filter(|c| c.len() == 2)
-                .map(|c| {
-                    if bom == b"\xFF\xFE" {
-                        u16::from_le_bytes([c[0], c[1]])
-                    } else {
-                        u16::from_be_bytes([c[0], c[1]])
-                    }
-                })
-                .take_while(|&c| c != 0)
-                .collect();
-            String::from_utf16_lossy(&u16_data)
-        }
-        0x02 => {
-            let u16_data: Vec<u16> = data
-                .chunks(2)
-                .filter(|c| c.len() == 2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                .take_while(|&c| c != 0)
-                .collect();
-            String::from_utf16_lossy(&u16_data)
-        }
-        0x03 => String::from_utf8_lossy(data)
-            .trim_end_matches('\0')
-            .to_string(),
-        _ => String::from_utf8_lossy(data).to_string(),
-    }
-}
-
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -1502,7 +1458,7 @@ mod tests {
 
     #[test]
     fn test_preview_merge_ignores_trailing_null_only_difference() {
-        // decode_id3v2_text strips trailing NULs for ISO-8859-1, so "Foo" and
+        // decode_id3v2_text strips trailing NULs, so "Foo" and
         // "Foo\0" read as the same value and shouldn't be shown as a conflict.
         let tag1 = vec![id3_frame(b"TIT2", b"\x00Foo")];
         let tag2 = vec![id3_frame(b"TIT2", b"\x00Foo\x00")];

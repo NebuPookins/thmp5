@@ -17,43 +17,33 @@ fn synchsafe_to_u32(b: &[u8]) -> u32 {
 }
 
 /// Decode text from an ID3v2 text frame based on its encoding byte.
-fn decode_id3v2_text(data: &[u8], encoding: u8) -> String {
-    match encoding {
-        0x00 => data.iter().map(|&b| b as char).collect(),
-        0x01 => {
-            let (bom, rest) = if data.len() >= 2 {
-                data.split_at(2)
-            } else {
-                return String::new();
-            };
-            let u16_data: Vec<u16> = rest
-                .chunks(2)
-                .filter(|c| c.len() == 2)
-                .map(|c| {
-                    if bom == b"\xFF\xFE" {
-                        u16::from_le_bytes([c[0], c[1]])
-                    } else {
-                        u16::from_be_bytes([c[0], c[1]])
-                    }
-                })
-                .take_while(|&c| c != 0)
-                .collect();
-            String::from_utf16_lossy(&u16_data)
-        }
-        0x02 => {
-            let u16_data: Vec<u16> = data
-                .chunks(2)
-                .filter(|c| c.len() == 2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                .take_while(|&c| c != 0)
-                .collect();
-            String::from_utf16_lossy(&u16_data)
-        }
-        0x03 => String::from_utf8_lossy(data)
-            .trim_end_matches('\0')
-            .to_string(),
-        _ => String::from_utf8_lossy(data).to_string(),
-    }
+///
+/// NUL terminators after the text are dropped in every encoding, so equal text decodes to equal
+/// strings however the tagger terminated it. UTF-16 text stops at its first NUL (only the first
+/// value of a multi-value frame); Latin-1 and UTF-8 keep NULs between values.
+pub(crate) fn decode_id3v2_text(data: &[u8], encoding: u8) -> String {
+    let mut text = match encoding {
+        0x00 => latin1_to_string(data),
+        0x01 => match data {
+            [0xFF, 0xFE, rest @ ..] => decode_utf16_first_value(rest, u16::from_le_bytes),
+            [_, _, rest @ ..] => decode_utf16_first_value(rest, u16::from_be_bytes),
+            _ => String::new(),
+        },
+        0x02 => decode_utf16_first_value(data, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(data).into_owned(),
+    };
+    text.truncate(text.trim_end_matches('\0').len());
+    text
+}
+
+/// Decode UTF-16 code units (byte order chosen by `unit`) up to the first NUL.
+fn decode_utf16_first_value(data: &[u8], unit: fn([u8; 2]) -> u16) -> String {
+    let code_units: Vec<u16> = data
+        .chunks_exact(2)
+        .map(|c| unit([c[0], c[1]]))
+        .take_while(|&c| c != 0)
+        .collect();
+    String::from_utf16_lossy(&code_units)
 }
 
 /// Check if a frame ID is a text frame (starts with 'T', no known exceptions here).
@@ -1654,6 +1644,49 @@ mod tests {
         // Non-duplicate extras should appear
         assert!(tags.iter().any(|t| t.value == "Jpan"));
         assert!(tags.iter().any(|t| t.value == "12345"));
+    }
+
+    // ── Raw ID3v2 text decoding ───────────────────────────────────────────────
+
+    fn raw_tags_of(frames: &[Vec<u8>]) -> Vec<(String, String)> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("raw.mp3");
+        std::fs::write(&path, synth_mp3_with_id3(frames)).expect("write");
+        let json = build_raw_tags_json(&path, &TrackMetadata::default(), &[]);
+        serde_json::from_str(&json).expect("raw tags JSON")
+    }
+
+    fn utf16(unit: fn(u16) -> [u8; 2], text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(unit).collect()
+    }
+
+    fn pair(key: &str, value: &str) -> (String, String) {
+        (key.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn raw_tags_drop_trailing_terminators_in_every_encoding() {
+        let tags = raw_tags_of(&[
+            id3_frame(b"TPE1", b"\x00Artist\x00"),
+            id3_frame(b"TALB", b"\x03Album\x00"),
+            id3_frame(
+                b"TCON",
+                &[&[0x01, 0xFF, 0xFE][..], &utf16(u16::to_le_bytes, "Rock\0")].concat(),
+            ),
+            id3_frame(
+                b"TBPM",
+                &[&[0x02][..], &utf16(u16::to_be_bytes, "120\0")].concat(),
+            ),
+        ]);
+        assert_eq!(
+            tags,
+            vec![
+                pair("TPE1", "Artist"),
+                pair("TALB", "Album"),
+                pair("TCON", "Rock"),
+                pair("TBPM", "120"),
+            ]
+        );
     }
 
     // ── Integration test with synthetic MP3 ───────────────────────────────────
