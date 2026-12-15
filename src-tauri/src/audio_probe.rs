@@ -11,7 +11,7 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::units::Duration;
+use symphonia::core::units::{Duration, TimeBase};
 
 pub(crate) fn probe_media_source<M>(
     path: &Path,
@@ -424,14 +424,20 @@ fn format_position(ms: u64) -> String {
 /// Result of one pass over every packet of a file's default audio track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AudioScan {
-    /// Sum of packet block durations; `None` when demuxing failed part-way (the sum would be
-    /// incomplete, so callers keep the header duration).
+    /// Sum of the frames decoded from each packet; `None` when demuxing failed part-way (the sum
+    /// would be incomplete) or no packet decoded to any audio, so callers keep the header
+    /// duration.
     pub duration_ms: Option<u64>,
     pub integrity: StreamIntegrity,
 }
 
-fn duration_to_ms(time_base: symphonia::core::units::TimeBase, d: Duration) -> Option<u64> {
-    u64::try_from(time_base.calc_duration(d)?.as_millis()).ok()
+/// `dur` (in `time_base` units) in nanoseconds; `None` on overflow.
+fn duration_ns(time_base: TimeBase, dur: Duration) -> Option<u128> {
+    u128::try_from(time_base.calc_duration(dur)?.as_nanos()).ok()
+}
+
+fn ns_to_ms(ns: u128) -> u64 {
+    u64::try_from(ns / 1_000_000).unwrap_or(u64::MAX)
 }
 
 /// Demux and decode every packet of the default audio track of `path`.
@@ -461,8 +467,11 @@ pub(crate) fn scan_audio(path: &Path) -> Result<AudioScan> {
             .ok()
     };
 
-    let position_ms = |total: Duration| duration_to_ms(time_base, total).unwrap_or(0);
-    let mut total = Duration::ZERO;
+    // Nanoseconds rather than `time_base` units: decoded frames are counted at the decoder's
+    // output rate, which can differ from the container's time base (e.g. HE-AAC core decoding).
+    let mut total_ns: u128 = 0;
+    // The longest any packet has decoded to; bounds packets whose length is taken on trust.
+    let mut longest_decoded_ns: Option<u128> = None;
     let mut bad_at_ms: Vec<u64> = Vec::new();
     let mut last_packet_failed = false;
 
@@ -479,22 +488,30 @@ pub(crate) fn scan_audio(path: &Path) -> Result<AudioScan> {
         match next {
             Err(SymphoniaError::ResetRequired) if consecutive_resets < MAX_CONSECUTIVE_RESETS => {
                 consecutive_resets += 1;
-                tracing::debug!(path = %path.display(), position_ms = position_ms(total), "Stream reset; resetting decoder");
+                tracing::debug!(path = %path.display(), position_ms = ns_to_ms(total_ns), "Stream reset; resetting decoder");
                 if let Some(d) = decoder.as_mut() {
                     d.reset();
                 }
             }
             Ok(Some(packet)) if packet.track_id == track_id => {
-                last_packet_failed = match decoder.as_mut() {
-                    None => false,
+                // Every frame the decoder emits for the packet (gapless is off, so including
+                // delay/padding), at the rate it emits them, which can differ from the
+                // container's time base (e.g. HE-AAC core decoding). `None` when not decoded.
+                let (failed, decoded_ns) = match decoder.as_mut() {
+                    None => (false, None),
                     Some(d) => match d.decode(&packet) {
-                        Ok(_) => false,
+                        Ok(buf) => {
+                            let frames = u64::try_from(buf.frames()).unwrap_or(u64::MAX);
+                            let ns = TimeBase::try_from_recip(buf.spec().rate())
+                                .and_then(|tb| duration_ns(tb, Duration::from(frames)));
+                            (false, ns)
+                        }
                         Err(SymphoniaError::ResetRequired) => {
                             d.reset();
-                            false
+                            (false, None)
                         }
                         Err(e) => {
-                            let at_ms = position_ms(total);
+                            let at_ms = ns_to_ms(total_ns);
                             tracing::warn!(
                                 path = %path.display(),
                                 position_ms = at_ms,
@@ -502,15 +519,31 @@ pub(crate) fn scan_audio(path: &Path) -> Result<AudioScan> {
                                 "Audio frame failed to decode"
                             );
                             bad_at_ms.push(at_ms);
-                            true
+                            (true, None)
                         }
                     },
                 };
-                // Every frame the decoder emits for the packet, including encoder
-                // delay/padding: `dur` alone omits trimmed frames and some readers misreport
-                // trimmed mid-stream frames as padding (e.g. Ogg files with irregular granule
-                // positions).
-                total = total.saturating_add(packet.block_dur());
+                last_packet_failed = failed;
+                // A zero-frame decode (e.g. Vorbis's first packet, all overlap) is no bound.
+                longest_decoded_ns = longest_decoded_ns.max(decoded_ns.filter(|&ns| ns > 0));
+                // An undecoded packet falls back to the container's `block_dur`, trusted no
+                // further than the longest decoded packet: symphonia 0.6.1's MP3 reader gives
+                // each frame past the Xing/Info frame count a `trim_end` equal to its distance
+                // from that count, so `block_dur` grows without bound when the header
+                // understates the stream.
+                let packet_ns = decoded_ns
+                    .or_else(|| {
+                        let ns = duration_ns(time_base, packet.block_dur())?;
+                        Some(longest_decoded_ns.map_or(ns, |longest| ns.min(longest)))
+                    })
+                    .and_then(|ns| total_ns.checked_add(ns));
+                total_ns = packet_ns.with_context(|| {
+                    format!(
+                        "Measured duration overflows at {} (packet block_dur {}, time base {time_base})",
+                        format_position(ns_to_ms(total_ns)),
+                        packet.block_dur().get()
+                    )
+                })?;
             }
             Ok(Some(_)) => {}
             Ok(None) => break None,
@@ -519,7 +552,7 @@ pub(crate) fn scan_audio(path: &Path) -> Result<AudioScan> {
             }
             // Any other error means the rest of the file is unreachable and the sum incomplete.
             Err(e) => {
-                let at_ms = position_ms(total);
+                let at_ms = ns_to_ms(total_ns);
                 tracing::warn!(
                     path = %path.display(),
                     position_ms = at_ms,
@@ -547,12 +580,15 @@ pub(crate) fn scan_audio(path: &Path) -> Result<AudioScan> {
         (true, None, Some(frames)) => StreamIntegrity::Damaged(Damage::Frames(frames)),
         (true, None, None) => StreamIntegrity::Clean,
     };
-    let duration_ms = match stream_error_ms {
-        None => Some(
-            duration_to_ms(time_base, total)
-                .context("Measured duration overflows or is negative")?,
-        ),
-        Some(_) => None,
+    // With a decoder that never produced audio, the sum rests entirely on the container's
+    // packet lengths, which `block_dur` can inflate without bound (see above): don't report one.
+    let nothing_decoded = decoder.is_some() && longest_decoded_ns.is_none();
+    if nothing_decoded && stream_error_ms.is_none() {
+        tracing::warn!(path = %path.display(), "No packet decoded to any audio; duration not measured");
+    }
+    let duration_ms = match (stream_error_ms, nothing_decoded) {
+        (None, false) => Some(ns_to_ms(total_ns)),
+        _ => None,
     };
     Ok(AudioScan {
         duration_ms,
@@ -653,6 +689,19 @@ mod scan_tests {
         assert_eq!(scan.integrity, StreamIntegrity::Clean);
         let ms = scan.duration_ms.unwrap();
         assert!((1_900..=2_200).contains(&ms), "duration was {ms} ms");
+    }
+
+    /// An MP3 whose Xing/Info frame count covers only part of the stream (e.g. audio appended
+    /// after encoding) still measures as the full stream: every frame is played.
+    #[test]
+    fn mp3_longer_than_its_info_frame_count_measures_the_whole_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let once = std::fs::read(FIXTURE).unwrap();
+        let path = dir.path().join("appended.mp3");
+        std::fs::write(&path, [once.as_slice(), once.as_slice()].concat()).unwrap();
+        let scan = scan_audio(&path).unwrap();
+        let ms = scan.duration_ms.unwrap();
+        assert!((3_800..=4_400).contains(&ms), "duration was {ms} ms");
     }
 
     #[test]
