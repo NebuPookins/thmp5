@@ -834,9 +834,11 @@ fn read_metadata_with_lofty(path: &Path) -> Result<(TrackMetadata, Vec<Duplicate
             meta.artists = Some(artists_values.join("; "));
         }
 
-        // MusicBrainz Recording ID from UFID:http://musicbrainz.org
+        // MusicBrainz Recording ID (ID3 UFID:http://musicbrainz.org, Vorbis
+        // MUSICBRAINZ_TRACKID, MP4 "MusicBrainz Track Id"). Lofty's `MusicBrainzTrackId`
+        // is the *release track* ID, which differs per release.
         meta.recording_mbid = tag
-            .get_string(ItemKey::MusicBrainzTrackId)
+            .get_string(ItemKey::MusicBrainzRecordingId)
             .map(|s| s.to_string());
     }
 
@@ -1436,17 +1438,36 @@ fn scan_all_id3_text_frames(path: &Path) -> Option<Vec<(String, String)>> {
 /// that appears N times produces N entries under the same key, in file order.
 /// For non-ID3 files (FLAC, Ogg, M4A, …), falls back to the parsed metadata fields
 /// and `extra_props` from the TagLib fallback path.
+///
+/// Either way, `meta.recording_mbid` is included as a [`MBID_TAG_KEY`] pair when the raw
+/// tags lack one: the catalog groups recordings by that pair alone, and non-ID3 files carry
+/// their MBID under format-specific keys (e.g. `MUSICBRAINZ_TRACKID`).
 pub fn build_raw_tags_json(
     path: &Path,
     meta: &TrackMetadata,
     extra_props: &[TagProperty],
 ) -> String {
     // ID3v2 path: raw scan captures every occurrence without any cap on repetitions.
-    if let Some(frames) = scan_all_id3_text_frames(path) {
-        return serde_json::to_string(&frames).unwrap_or_else(|_| "[]".into());
-    }
+    let pairs =
+        scan_all_id3_text_frames(path).unwrap_or_else(|| raw_tags_from_metadata(meta, extra_props));
+    let missing_mbid_pair = match &meta.recording_mbid {
+        Some(mbid) if !pairs.iter().any(|(key, _)| key == MBID_TAG_KEY) => {
+            Some((MBID_TAG_KEY.to_string(), mbid.clone()))
+        }
+        _ => None,
+    };
+    let pairs: Vec<(String, String)> = pairs.into_iter().chain(missing_mbid_pair).collect();
+    serde_json::to_string(&pairs).unwrap_or_else(|_| "[]".into())
+}
 
-    // Non-ID3 fallback: build from the parsed metadata fields.
+/// Raw-tags key under which the catalog looks for a source's MusicBrainz Recording ID.
+const MBID_TAG_KEY: &str = "UFID:http://musicbrainz.org";
+
+/// Non-ID3 fallback for [`build_raw_tags_json`]: pairs from the parsed metadata fields.
+fn raw_tags_from_metadata(
+    meta: &TrackMetadata,
+    extra_props: &[TagProperty],
+) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = Vec::new();
 
     if let Some(v) = &meta.title {
@@ -1511,7 +1532,7 @@ pub fn build_raw_tags_json(
         }
     }
 
-    serde_json::to_string(&pairs).unwrap_or_else(|_| "[]".into())
+    pairs
 }
 
 // ── Test helpers (shared with import tests) ─────────────────────────────────
@@ -1662,6 +1683,65 @@ mod tests {
 
     fn pair(key: &str, value: &str) -> (String, String) {
         (key.to_string(), value.to_string())
+    }
+
+    fn meta_with_mbid(mbid: &str) -> TrackMetadata {
+        TrackMetadata {
+            title: Some("Song".into()),
+            recording_mbid: Some(mbid.into()),
+            ..TrackMetadata::default()
+        }
+    }
+
+    fn mbid_values(json: &str) -> Vec<String> {
+        serde_json::from_str::<Vec<(String, String)>>(json)
+            .expect("raw tags JSON")
+            .into_iter()
+            .filter(|(key, _)| key == "UFID:http://musicbrainz.org")
+            .map(|(_, value)| value)
+            .collect()
+    }
+
+    #[test]
+    fn raw_tags_of_non_id3_file_carry_the_parsed_mbid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("song.flac");
+        std::fs::write(&path, b"fLaC").expect("write");
+        let extra = [TagProperty {
+            key: "MUSICBRAINZ_TRACKID".into(),
+            value: "mbid-1".into(),
+        }];
+
+        let json = build_raw_tags_json(&path, &meta_with_mbid("mbid-1"), &extra);
+
+        assert_eq!(mbid_values(&json), vec!["mbid-1".to_string()]);
+    }
+
+    #[test]
+    fn raw_tags_of_id3_file_add_the_parsed_mbid_only_when_no_ufid_frame_has_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let without_ufid = dir.path().join("plain.mp3");
+        std::fs::write(
+            &without_ufid,
+            synth_mp3_with_id3(&[id3_frame(b"TIT2", b"\x03Song")]),
+        )
+        .expect("write");
+        let with_ufid = dir.path().join("ufid.mp3");
+        std::fs::write(
+            &with_ufid,
+            synth_mp3_with_id3(&[id3_frame(b"UFID", b"http://musicbrainz.org\x00mbid-1")]),
+        )
+        .expect("write");
+
+        let meta = meta_with_mbid("mbid-1");
+        assert_eq!(
+            mbid_values(&build_raw_tags_json(&without_ufid, &meta, &[])),
+            vec!["mbid-1".to_string()]
+        );
+        assert_eq!(
+            mbid_values(&build_raw_tags_json(&with_ufid, &meta, &[])),
+            vec!["mbid-1".to_string()]
+        );
     }
 
     #[test]

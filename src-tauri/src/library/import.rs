@@ -527,7 +527,7 @@ pub(crate) async fn store_prepared_import(
         path_str,
         existing_source_id,
         hash,
-        mut meta,
+        meta,
         warnings,
         file_size,
         file_mtime_ms,
@@ -537,38 +537,6 @@ pub(crate) async fn store_prepared_import(
         integrity,
     } = prepared;
     let (scan_ran, corruption) = integrity_columns(integrity);
-
-    // Fallback: extract MusicBrainz Recording ID from raw_tags_json if the
-    // scanner (Lofty/TagLib) didn't populate it. The raw ID3 scanner always
-    // captures UFID:http://musicbrainz.org frames for ID3v2 files, so this
-    // is more reliable than relying solely on the Lofty/TagLib extraction path.
-    if meta.recording_mbid.is_none() {
-        if let Ok(tags) = serde_json::from_str::<Vec<(String, String)>>(&raw_tags_json) {
-            for (key, value) in &tags {
-                if key == "UFID:http://musicbrainz.org" && !value.is_empty() {
-                    meta.recording_mbid = Some(value.clone());
-                    break;
-                }
-            }
-        }
-    }
-
-    // Reverse: if the MBID was populated from the scanner (e.g. via Lofty or
-    // TagLib) but isn't in raw_tags_json yet, inject it so the catalog can
-    // group by MBID using raw_tags_json alone at load time.
-    let raw_tags_json = if meta.recording_mbid.is_some() {
-        let mut tags: Vec<(String, String)> =
-            serde_json::from_str(&raw_tags_json).unwrap_or_default();
-        let has_ufid = tags.iter().any(|(k, _)| k == "UFID:http://musicbrainz.org");
-        if !has_ufid {
-            if let Some(mbid) = &meta.recording_mbid {
-                tags.push(("UFID:http://musicbrainz.org".into(), mbid.clone()));
-            }
-        }
-        serde_json::to_string(&tags).unwrap_or(raw_tags_json)
-    } else {
-        raw_tags_json
-    };
 
     let _permit = serializer
         .acquire()
@@ -760,6 +728,7 @@ pub(crate) mod tests {
             meta.recording_mbid = Some(m.to_string());
         }
         let (file_size, file_mtime_ms) = file_identity(path).unwrap();
+        let raw_tags_json = build_raw_tags_json(path, &meta, &[]);
         PreparedImport {
             path: path.to_path_buf(),
             path_str: path.to_string_lossy().to_string(),
@@ -775,7 +744,7 @@ pub(crate) mod tests {
                 score: 1.0,
                 recording_mbid: recording_mbid.map(|s| s.to_string()),
             }),
-            raw_tags_json: "[]".into(),
+            raw_tags_json,
             integrity: None,
         }
     }
